@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional, Set
 
 import requests
 
+from utils.tool_papers import mark_tool_papers
 from utils.find_reuse_core import (
     Telemetry,
     drop_cut_off_papers,
@@ -348,7 +349,7 @@ def resolve_papers_for_dandiset(
         p["doi"] = normalize_doi(doi)
 
     # Drop any entries that failed DOI normalization, and cut-off DOIs
-    papers = drop_cut_off_papers([p for p in papers if p.get("doi")])
+    papers = mark_tool_papers(drop_cut_off_papers([p for p in papers if p.get("doi")]))
 
     return PaperResolutionResult(
         papers=papers,

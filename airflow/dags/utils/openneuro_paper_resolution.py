@@ -30,6 +30,7 @@ from utils.find_reuse_core import (
     resolve_openalex_work,
     search_openalex_by_title,
 )
+from utils.tool_papers import mark_tool_papers, split_tool_dois
 
 logger = logging.getLogger(__name__)
 
@@ -552,6 +553,12 @@ def resolve_papers_for_openneuro_dataset(
             for d in extract_dois_from_text(text):
                 dois.add(d)
 
+    # Tool and specification papers (MNE-BIDS, EEG-BIDS, ...) are never primary
+    # papers: they are resolved and returned marked `tool_paper`, and a dataset
+    # whose only DOIs are tools gets the title search below like one with none.
+    primary_dois, tool_dois = split_tool_dois(sorted(dois))
+    dois = set(primary_dois)
+
     # --- Title-based fallback when DOI extraction yields nothing ---
     session = requests.Session()
     title_search_papers: List[Dict[str, Any]] = []
@@ -566,7 +573,7 @@ def resolve_papers_for_openneuro_dataset(
             similarity_threshold=title_search_similarity_threshold,
         )
 
-    if not dois and not title_search_papers:
+    if not dois and not title_search_papers and not tool_dois:
         return OpenNeuroPaperResolutionResult(
             papers=[],
             telemetry=telemetry.to_dict(),
@@ -575,18 +582,12 @@ def resolve_papers_for_openneuro_dataset(
         )
 
     # Title search papers already have full metadata from the search result;
-    # return them directly without redundant Crossref/OpenAlex lookups.
-    if title_search_papers:
-        return OpenNeuroPaperResolutionResult(
-            papers=title_search_papers,
-            telemetry=telemetry.to_dict(),
-            reason=None,
-            error=None,
-        )
+    # they are kept as they are without redundant Crossref/OpenAlex lookups
+    # (when title search ran, `dois` is empty and only tool DOIs remain below).
+    out: List[Dict[str, Any]] = list(title_search_papers)
 
     # Resolve titles/authors per DOI (single-fetch helpers)
-    out: List[Dict[str, Any]] = []
-    for doi in sorted(dois):
+    for doi in sorted(dois) + tool_dois:
         doi_norm = normalize_doi(doi)
         if not doi_norm:
             continue
@@ -671,7 +672,7 @@ def resolve_papers_for_openneuro_dataset(
         out.append(paper)
 
     return OpenNeuroPaperResolutionResult(
-        papers=drop_cut_off_papers(out),
+        papers=mark_tool_papers(drop_cut_off_papers(out)),
         telemetry=telemetry.to_dict(),
         reason=None,
         error=None,

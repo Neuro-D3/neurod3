@@ -506,6 +506,11 @@ PAPER_CITATION_CLASSIFICATION_TABLES = (
     ("openneuro_paper_citation_classifications", "openneuro_id"),
     ("crcns_paper_citation_classifications", "crcns_id"),
     ("sparc_paper_citation_classifications", "sparc_id"),
+    # Tool / specification papers (utils/tool_papers.py); classified only on request.
+    ("dandi_tool_paper_citation_classifications", "dandi_id"),
+    ("openneuro_tool_paper_citation_classifications", "openneuro_id"),
+    ("crcns_tool_paper_citation_classifications", "crcns_id"),
+    ("sparc_tool_paper_citation_classifications", "sparc_id"),
 )
 
 # Columns the whole-paper classifier (utils/classify_fulltext_reuse.py) writes

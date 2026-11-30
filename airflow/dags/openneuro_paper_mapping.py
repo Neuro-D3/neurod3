@@ -54,6 +54,7 @@ from utils.paper_fulltext import fetch_fulltext_oa
 from utils.citing_paper_text import citing_text_pool, ensure_citing_papers
 from utils.openalex_budget import check_openalex_budget, fetch_openalex_budget, format_budget
 from utils.batch_progress import BatchProgress
+from utils.tool_papers import ensure_tool_paper_tables, tool_map_upsert_sql
 from utils.citation_status import (
     STATUS_FAILED as CITATIONS_FAILED,
     already_fetched,
@@ -277,6 +278,8 @@ def create_openneuro_paper_mapping_tables(**_context) -> None:
             apply_schema_ddl(cursor, ddl)
             # citations_status per (dataset, primary paper): utils/citation_status.py
             apply_schema_ddl(cursor, citation_status_ddl("openneuro_paper_map"))
+            # Tool / specification paper tables (utils/tool_papers.py)
+            ensure_tool_paper_tables(cursor, "openneuro", "openneuro_id")
             # dataset_status / dataset_status_reason on the dataset table (utils/dataset_status.py)
             ensure_dataset_status_columns(cursor, "OpenNeuro")
             # Whole-paper classification columns + runs table (utils/database.py);
@@ -528,6 +531,8 @@ def _persist_openneuro_records(
 
     inserted_papers = 0
     inserted_maps = 0
+    inserted_tool_maps = 0
+    tool_map_upsert = tool_map_upsert_sql("openneuro", "openneuro_id")
 
     papers_already_cached = 0
     papers_fulltext_fetched = 0
@@ -640,6 +645,17 @@ def _persist_openneuro_records(
                     )
                     inserted_papers += 1
 
+                if rec.get("tool_paper"):
+                    # A tool or specification paper (utils/tool_papers.py) is not a
+                    # primary paper: it goes to the tool table and is not counted.
+                    cursor.execute(
+                        tool_map_upsert,
+                        (ds_id, doi_norm, rec.get("tool_paper"), rec.get("doi_source"),
+                         rec.get("relation_type"), run_id),
+                    )
+                    inserted_tool_maps += 1
+                    continue
+
                 cursor.execute(
                     map_upsert,
                     (
@@ -705,6 +721,7 @@ def _persist_openneuro_records(
     return {
         "papers_upserted": inserted_papers,
         "mappings_upserted": inserted_maps,
+        "tool_mappings_upserted": inserted_tool_maps,
         "unresolved_datasets": len(unresolved),
         "unique_dois_processed": len(processed_dois),
         "papers_already_cached": papers_already_cached,
@@ -1226,6 +1243,7 @@ def resolve_and_persist_batch(*, batch_index: int, dataset_ids: List[str], run_i
                             "doi_source": p.get("source"),
                             "paper_metadata_source": p.get("paper_metadata_source"),
                             "relation_type": p.get("relation_type"),
+                            "tool_paper": p.get("tool_paper"),
                             "journal": p.get("journal"),
                             "senior_author_country": p.get("senior_author_country"),
                             "resolved_at": _utc_now_iso(),
