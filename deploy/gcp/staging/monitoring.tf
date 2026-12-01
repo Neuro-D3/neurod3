@@ -9,16 +9,46 @@
 #                   unreachable, which is how the November 2026 outage showed.
 #   - Site down:    the public frontend fails.
 #   - Airflow down: Airflow's health page on the VM fails.
-#   - Connections:  Cloud SQL connections stay above var.alert_db_connections
-#                   (the db-g1-small tier allows 50). Leaked Airflow connections
-#                   filled all 50 in Nov 2026 and took the API down.
+#   - Connections:  Cloud SQL uses more than var.alert_db_connections_percent
+#                   (80%) of its connection limit. The limit follows the tier
+#                   (db-g1-small: 50); see local.db_max_connections. Leaked
+#                   Airflow connections filled all 50 in Nov 2026 and took the
+#                   API down.
 #   - DB disk:      Cloud SQL disk more than 85% full.
 #
-# Google Groups: the group must accept mail from outside the organisation
-# (alerting-noreply@google.com), or the emails are dropped. Groups settings ->
-# "Who can post" -> Anyone on the web.
+# Google Group (neuro-d3-editors): alerts come from alerting-noreply@google.com,
+# which is outside the organisation. Don't open the group to "Anyone on the web";
+# add that address as a member instead and keep posting to members only:
+#   - Who can post: group members. Members: the maintainers plus
+#     alerting-noreply@google.com (Workspace must allow external members).
+#   - Who can see members / view conversations: managers / members only, so the
+#     member list and alert history aren't public.
+#   - Who can join: invited users only.
+# Mail forged as alerting-noreply@google.com fails google.com's DMARC policy
+# (p=reject) and is dropped, so outsiders can't post by spoofing it.
 
 locals {
+  # Cloud SQL's default max_connections follows the instance memory
+  # (https://cloud.google.com/sql/docs/postgres/flags, max_connections).
+  # Shared-core tiers are listed by name; db-custom-<cpus>-<memory MB> tiers
+  # are looked up by memory. Any other tier, or a max_connections flag set on
+  # the instance, needs var.db_max_connections.
+  db_custom_memory_gb = can(regex("^db-custom-[0-9]+-[0-9]+$", var.db_tier)) ? tonumber(split("-", var.db_tier)[3]) / 1024 : null
+  db_default_max_connections = (
+    var.db_tier == "db-f1-micro" ? 25 :
+    var.db_tier == "db-g1-small" ? 50 :
+    local.db_custom_memory_gb == null ? null :
+    local.db_custom_memory_gb >= 120 ? 1000 :
+    local.db_custom_memory_gb >= 60 ? 800 :
+    local.db_custom_memory_gb >= 30 ? 600 :
+    local.db_custom_memory_gb >= 15 ? 500 :
+    local.db_custom_memory_gb >= 7.5 ? 400 :
+    local.db_custom_memory_gb >= 6 ? 200 :
+    local.db_custom_memory_gb >= 3.75 ? 100 : null
+  )
+  db_max_connections   = coalesce(var.db_max_connections, local.db_default_max_connections, -1)
+  db_alert_connections = floor(local.db_max_connections * var.alert_db_connections_percent / 100)
+
   alert_channels = [for c in google_monitoring_notification_channel.email : c.id]
 
   uptime_checks = {
@@ -127,10 +157,17 @@ resource "google_monitoring_alert_policy" "down" {
 
 resource "google_monitoring_alert_policy" "db_connections" {
   display_name = "neuro-d3 Cloud SQL connections high"
-  combiner     = "OR"
+
+  lifecycle {
+    precondition {
+      condition     = local.db_max_connections > 0
+      error_message = "No known connection limit for db_tier \"${var.db_tier}\". Set db_max_connections to the instance's max_connections."
+    }
+  }
+  combiner = "OR"
 
   conditions {
-    display_name = "More than ${var.alert_db_connections} connections"
+    display_name = "More than ${var.alert_db_connections_percent}% of ${local.db_max_connections} connections"
     condition_threshold {
       filter = join(" AND ", [
         "metric.type=\"cloudsql.googleapis.com/database/postgresql/num_backends\"",
@@ -138,7 +175,7 @@ resource "google_monitoring_alert_policy" "db_connections" {
         "resource.label.database_id=\"${var.project_id}:${google_sql_database_instance.pg.name}\"",
       ])
       comparison      = "COMPARISON_GT"
-      threshold_value = var.alert_db_connections
+      threshold_value = local.db_alert_connections
       duration        = "${var.alert_after_seconds}s"
       aggregations {
         alignment_period     = "300s"
@@ -155,7 +192,7 @@ resource "google_monitoring_alert_policy" "db_connections" {
   documentation {
     mime_type = "text/markdown"
     content   = <<-EOT
-      Cloud SQL ${google_sql_database_instance.pg.name} has held more than ${var.alert_db_connections} connections (limit 50) for over ${var.alert_after_seconds / 3600} hours. At 50 the API can't connect and the site goes down.
+      Cloud SQL ${google_sql_database_instance.pg.name} has held more than ${local.db_alert_connections} connections (${var.alert_db_connections_percent}% of its limit of ${local.db_max_connections}) for over ${var.alert_after_seconds / 3600} hours. At the limit the API can't connect and the site goes down.
 
       Each Airflow connection is named after its container (application_name, see airflow/dags/utils/airflow_db.py); list them in Cloud SQL Studio with
       `SELECT application_name, datname, state, count(*) FROM pg_stat_activity GROUP BY 1,2,3 ORDER BY 4 DESC;`

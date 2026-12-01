@@ -168,10 +168,16 @@ variable "alert_after_seconds" {
   default     = 7200
 }
 
-variable "alert_db_connections" {
-  description = "Cloud SQL connection count to alert above. db-g1-small allows 50; the API fails when all are taken."
+variable "alert_db_connections_percent" {
+  description = "Alert when Cloud SQL connections stay above this percentage of the instance's connection limit (db_max_connections, or the tier's default). The API fails when all are taken."
   type        = number
-  default     = 40
+  default     = 80
+}
+
+variable "db_max_connections" {
+  description = "Cloud SQL max_connections, for the connections alert. Leave null to use the default for db_tier; set it for a tier not in monitoring.tf's table or if the max_connections flag is set on the instance."
+  type        = number
+  default     = null
 }
 
 variable "alert_site_host" {
