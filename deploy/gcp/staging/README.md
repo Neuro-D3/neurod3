@@ -25,6 +25,7 @@ pre-provisioned project **`neuro-d3-staging`** (`us-west1`).
 | GCS bucket (`neuro-d3-staging-paper-mapping`) | Paper cache + paper-mapping run artifacts; gcsfuse-mounted on the Airflow VM as `/opt/airflow/output`. No expiry. |
 | GCS bucket (`…-airflow-logs`) | Airflow task logs (native GCS remote logging) |
 | 3 service accounts + scoped IAM | Least-privilege identities for API / frontend / VM |
+| Cloud Monitoring (`monitoring.tf`) | Uptime checks + alert policies, emailed to `neuro-d3-editors@duralabs.ai`; see **Monitoring and alerts** |
 
 **Reachability (staging — no `/pr-<N>` prefixes, one stable env):**
 - **Frontend** and **API** — each at its own stable Cloud Run `*.run.app` URL;
@@ -130,6 +131,43 @@ an existing VM are in [DEPLOY.md](DEPLOY.md).
   via Alembic (`init-db.sql` → `0001_initial`) before/at deploy.
 - **Static frontend (optional)** — a `npm run build` + nginx image is a later
   cost/perf optimization over the dev server (Oracle also runs the dev server).
+
+## Monitoring and alerts
+
+Defined in `monitoring.tf`. Alerts go by email to `var.alert_emails`
+(default: the `neuro-d3-editors@duralabs.ai` Google Group).
+
+| Alert | Checks | Fires when |
+|---|---|---|
+| **API down** | Uptime check on `https://<api run.app host>/api/health` every 5 min, 10 s timeout, from several regions. The endpoint runs `SELECT 1` and returns 503 if the database is unreachable. | More than one region gets a non-2xx response |
+| **Airflow down** | Uptime check on `http://<VM static IP>/api/v2/monitor/health` (via Caddy, port 80) every 5 min, 10 s timeout | More than one region gets a non-2xx response |
+| **Cloud SQL connections high** | `cloudsql.googleapis.com/database/postgresql/num_backends`, summed over the `airflow` and `dag_data` databases | Above `alert_db_connections_percent` (80%) of the instance's connection limit: 40 of 50 on `db-g1-small` |
+| **Cloud SQL disk almost full** | `cloudsql.googleapis.com/database/disk/utilization` | Above 85% |
+
+**When emails go out:**
+- **First email:** a problem has to last `alert_after_seconds` (2 hours) without a break before anyone is emailed, so deploys, restarts and short blips stay quiet.
+- **While it lasts:** the email repeats once every 24 hours until the problem clears.
+- **Separate emails:** each rule emails on its own. A full connection pool would send both "connections high" and "API down".
+
+**Connection limit:** this follows `db_tier` and uses Cloud SQL's default `max_connections` for the instance memory (`db-f1-micro` 25, `db-g1-small` 50, `db-custom-*` 100 to 1,000). For any other tier, or if the `max_connections` flag is set on the instance, set `db_max_connections`; otherwise `terraform plan` stops with an error.
+
+**The public site (neuro.datareuse.org) is not monitored** on staging. Its check comes with a production deployment.
+
+**Google Group settings** (set by hand in Google Groups, not by Terraform). Alerts come from `alerting-noreply@google.com`, outside the organisation. Don't open the group to "Anyone on the web":
+- **Who can post:** group members. Members are the maintainers plus `alerting-noreply@google.com`; Workspace must allow external members.
+- **Who can see members:** managers only. **Who can view conversations:** members only.
+- **Who can join:** invited users only.
+
+Mail forged as `alerting-noreply@google.com` fails google.com's DMARC policy (`p=reject`), so outsiders can't post by spoofing it.
+
+**The Nov 2026 outage these alerts cover:** Airflow left idle metadata-DB connections open until all 50 Cloud SQL slots were taken and the API could no longer connect. The fix is in `airflow/dags/utils/airflow_db.py`, wired up in `docker-compose.gce.yml`:
+- **Named connections:** each Airflow connection is named after its container (`application_name`, e.g. `airflow-scheduler`, `airflow-api-server-async`).
+- **Idle timeout:** Postgres closes a connection idle for 4 h (24 h for the api-server's async engine).
+- **Who holds connections:** run this in Cloud SQL Studio:
+  ```sql
+  SELECT application_name, datname, state, count(*) FROM pg_stat_activity GROUP BY 1,2,3 ORDER BY 4 DESC;
+  ```
+- **Quick relief:** `sudo bash /opt/neuro-d3/deploy/gcp/staging/airflow-compose.sh restart` on the VM.
 
 ## Notes
 
