@@ -154,3 +154,28 @@ variable "wif_lock_to_main" {
   type        = bool
   default     = false
 }
+
+# ─── Alerts (monitoring.tf) ──────────────────────────────────────────────────
+variable "alert_emails" {
+  description = "Addresses emailed when an alert fires. A Google Group must accept posts from outside the organisation (alerting-noreply@google.com)."
+  type        = list(string)
+  default     = ["neuro-d3-editors@duralabs.ai"]
+}
+
+variable "alert_after_seconds" {
+  description = "How long a problem must last before anyone is emailed. While it lasts, the email repeats once a day."
+  type        = number
+  default     = 7200
+}
+
+variable "alert_db_connections" {
+  description = "Cloud SQL connection count to alert above. db-g1-small allows 50; the API fails when all are taken."
+  type        = number
+  default     = 40
+}
+
+variable "alert_site_host" {
+  description = "Public frontend hostname for the site uptime check."
+  type        = string
+  default     = "neuro.datareuse.org"
+}
