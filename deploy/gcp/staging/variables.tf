@@ -154,3 +154,28 @@ variable "wif_lock_to_main" {
   type        = bool
   default     = false
 }
+
+# ─── Alerts (monitoring.tf) ──────────────────────────────────────────────────
+variable "alert_emails" {
+  description = "Addresses emailed when an alert fires. A Google Group must accept posts from outside the organisation (alerting-noreply@google.com)."
+  type        = list(string)
+  default     = ["neuro-d3-editors@duralabs.ai"]
+}
+
+variable "alert_after_seconds" {
+  description = "How long a problem must last before anyone is emailed. While it lasts, the email repeats once a day."
+  type        = number
+  default     = 7200
+}
+
+variable "alert_db_connections_percent" {
+  description = "Alert when Cloud SQL connections stay above this percentage of the instance's connection limit (db_max_connections, or the tier's default). The API fails when all are taken."
+  type        = number
+  default     = 80
+}
+
+variable "db_max_connections" {
+  description = "Cloud SQL max_connections, for the connections alert. Leave null to use the default for db_tier; set it for a tier not in monitoring.tf's table or if the max_connections flag is set on the instance."
+  type        = number
+  default     = null
+}

@@ -60,6 +60,11 @@ x-airflow-common:
     AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: 'true'
     AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
     AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: 'true'
+    # Metadata-DB connection settings (airflow/dags/utils/airflow_db.py): name
+    # each connection after its container and close ones left idle for hours,
+    # so leaked connections can't fill Cloud SQL's 50 slots again.
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONNECT_ARGS: utils.airflow_db.CONNECT_ARGS
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONNECT_ARGS_ASYNC: utils.airflow_db.CONNECT_ARGS_ASYNC
     _PIP_ADDITIONAL_REQUIREMENTS: ${_PIP_ADDITIONAL_REQUIREMENTS:-}
     # Task logs -> GCS (apache-airflow-providers-google baked into the image).
     # Auth is ADC from the VM service account via the google_cloud_default conn.
@@ -119,6 +124,9 @@ services:
 
   airflow-api-server:
     <<: *airflow-common
+    environment:
+      <<: *airflow-common-env
+      AIRFLOW_COMPONENT: api-server
     command: api-server
     # No published ports: Caddy is the only public entrypoint.
     expose:
@@ -137,6 +145,9 @@ services:
 
   airflow-dag-processor:
     <<: *airflow-common
+    environment:
+      <<: *airflow-common-env
+      AIRFLOW_COMPONENT: dag-processor
     command: dag-processor
     restart: always
     depends_on:
@@ -146,6 +157,9 @@ services:
 
   airflow-scheduler:
     <<: *airflow-common
+    environment:
+      <<: *airflow-common-env
+      AIRFLOW_COMPONENT: scheduler
     hostname: airflow-scheduler
     command: scheduler
     restart: always
@@ -158,6 +172,9 @@ services:
 
   airflow-triggerer:
     <<: *airflow-common
+    environment:
+      <<: *airflow-common-env
+      AIRFLOW_COMPONENT: triggerer
     hostname: airflow-triggerer
     command: triggerer
     restart: always
