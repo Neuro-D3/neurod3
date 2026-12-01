@@ -179,9 +179,3 @@ variable "db_max_connections" {
   type        = number
   default     = null
 }
-
-variable "alert_site_host" {
-  description = "Public frontend hostname for the site uptime check."
-  type        = string
-  default     = "neuro.datareuse.org"
-}

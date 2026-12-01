@@ -7,7 +7,6 @@
 # Rules:
 #   - API down:     /api/health fails. It returns 503 when the database is
 #                   unreachable, which is how the November 2026 outage showed.
-#   - Site down:    the public frontend fails.
 #   - Airflow down: Airflow's health page on the VM fails.
 #   - Connections:  Cloud SQL uses more than var.alert_db_connections_percent
 #                   (80%) of its connection limit. The limit follows the tier
@@ -56,12 +55,6 @@ locals {
       name = "API"
       host = trimprefix(google_cloud_run_v2_service.api.uri, "https://")
       path = "/api/health"
-      ssl  = true
-    }
-    site = {
-      name = "Site"
-      host = var.alert_site_host
-      path = "/"
       ssl  = true
     }
     airflow = {
