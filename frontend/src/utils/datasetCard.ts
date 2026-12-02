@@ -200,7 +200,7 @@ export function enoughClassified(metrics: TrackedDatasetMetrics): boolean {
  * Empty when nothing is classified yet (the card says so).
  *
  * - First reuse counts another lab's only: the dataset's own lab using its
- *   data is not news. Reuse dated before the release (OpenNeuro's release is
+ *   data is not news. With an undated reuse it is the earliest dated one. Reuse dated before the release (OpenNeuro's release is
  *   the first upload, which can follow papers that used the data) says so.
  * - The split names every classified paper (reuse, mention, neither), and is
  *   held back while too few are classified (enoughClassified).
@@ -215,14 +215,18 @@ export function takeaways(ds: DatasetRecord, metrics: TrackedDatasetMetrics | nu
   const enough = enoughClassified(metrics);
 
   const releaseYear = yearOf(metrics.published ?? ds.created_at);
-  const independentYears = metrics.reuse_papers
-    .filter((p) => !p.same_lab)
-    .map((p) => yearOf(p.first_date))
-    .filter((y): y is number => y !== null);
+  const independent = metrics.reuse_papers.filter((p) => !p.same_lab).map((p) => yearOf(p.first_date));
+  const independentYears = independent.filter((y): y is number => y !== null);
   if (independentYears.length && releaseYear !== null) {
     const first = Math.min(...independentYears);
     const gap = first - releaseYear;
-    const lead = enough ? 'First reuse by another lab' : 'Earliest reuse by another lab found so far';
+    // An undated reuse could be older than every dated one, so "first" would overclaim.
+    const lead =
+      independentYears.length < independent.length
+        ? 'Earliest dated reuse by another lab'
+        : enough
+          ? 'First reuse by another lab'
+          : 'Earliest reuse by another lab found so far';
     out.push(
       gap < 0
         ? `${lead} came in ${first}, before the dataset's public release in ${releaseYear}.`

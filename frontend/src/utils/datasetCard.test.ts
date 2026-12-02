@@ -243,6 +243,14 @@ describe('takeaways', () => {
     const same = { ...covered, reuse_papers: [reusePaper('2021-08-01', false)] };
     expect(takeaways(dataset, same)[0]).toBe('First reuse by another lab came in 2021, the year of release.');
   });
+  it('says earliest dated when a reuse by another lab has no date', () => {
+    // Fully classified, two independent reuses: one from 2023, one undated (it could be older).
+    const mixed = { ...covered, reuse_count: 2, reuse_papers: [reusePaper('2023-05-01', false), reusePaper(null, false)] };
+    expect(takeaways(dataset, mixed)[0]).toBe('Earliest dated reuse by another lab came in 2023, 2 years after release.');
+    // An undated same-lab reuse does not qualify it.
+    const sameLabUndated = { ...covered, reuse_papers: [reusePaper('2023-05-01', false), reusePaper(null, true)] };
+    expect(takeaways(dataset, sameLabUndated)[0]).toBe('First reuse by another lab came in 2023, 2 years after release.');
+  });
   it('leaves out first reuse when the only reuse has no date', () => {
     const undated = { ...covered, reuse_count: 1, reuse_papers: [reusePaper(null, false)] };
     expect(takeaways(dataset, undated)).toEqual(['Of 14 classified citing papers: 1 reused the data, 11 mentioned it and 2 did neither.']);
