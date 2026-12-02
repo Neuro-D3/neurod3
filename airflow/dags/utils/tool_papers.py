@@ -159,6 +159,13 @@ def _ensure_copy_of(cursor, source: str, target: str) -> List[str]:
                     f"ALTER TABLE {target} ADD CONSTRAINT {target}_{col}_fkey "
                     f"FOREIGN KEY ({col}) REFERENCES papers(paper_doi) ON DELETE CASCADE;"
                 )
+    return _add_missing_columns(cursor, source, target)
+
+
+def _add_missing_columns(cursor, source: str, target: str) -> List[str]:
+    """Add to `target` (nullable, no default) each column `source` has and it lacks. Returns those added."""
+    if not (_table_exists(cursor, source) and _table_exists(cursor, target)):
+        return []
     have = _column_types(cursor, target)
     added: List[str] = []
     for col, col_type in _column_types(cursor, source).items():
@@ -196,6 +203,11 @@ def ensure_tool_paper_tables(cursor, prefix: str, id_col: str) -> List[str]:
             """
         )
         cursor.execute(f"CREATE INDEX {map_table}_paper_doi_idx ON {map_table}(paper_doi);")
+        changed.append(map_table)
+    # Every other column of the primary map too (the archive's dataset title,
+    # citations_status / _checked_at / _error / _attempts), so a mapping moved
+    # here by utils.tool_paper_cleanup keeps all of its fields.
+    if _add_missing_columns(cursor, f"{prefix}_paper_map", map_table) and map_table not in changed:
         changed.append(map_table)
     for source, target in ((f"{prefix}_paper_citations", cit_table),
                            (f"{prefix}_paper_citation_classifications", cls_table)):
