@@ -156,6 +156,15 @@ def _clean_paper_titles(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return rows
 
 
+# What the dataset search box matches, in the list and in its filter counts
+# alike: dataset id (ds003876, 000034, pvc-1, partial ids too), title,
+# description and authors. {p} is the table alias with its dot, or "".
+_DATASET_SEARCH_SQL = (
+    "{p}dataset_id ILIKE %s OR {p}title ILIKE %s OR {p}description ILIKE %s OR {p}authors::text ILIKE %s"
+)
+_DATASET_SEARCH_PARAMS = 4
+
+
 def _paper_mapping_relation_exists(cursor, relation_name: str, relation_type: str = "table") -> bool:
     if relation_type == "view":
         cursor.execute(
@@ -805,7 +814,7 @@ def _dataset_order_sql(sort_by: Optional[str], sort_order: Optional[str], reuse_
 async def get_datasets(
     source: Optional[str] = Query(None, description="Filter by source (CRCNS, DANDI, OpenNeuro, SPARC)"),
     modality: Optional[str] = Query(None, description="Filter by modality (comma-separated for AND)"),
-    search: Optional[str] = Query(None, description="Search in title and description"),
+    search: Optional[str] = Query(None, description="Search in dataset id, title, description and authors"),
     sort_by: str = Query("published", description="Sort column (published, papers, reuse, title, id, source, modality)"),
     sort_order: str = Query("desc", description="Sort order (asc, desc)"),
     limit: int = Query(25, ge=1, le=200, description="Max number of datasets to return"),
@@ -817,7 +826,7 @@ async def get_datasets(
     Supports filtering by:
     - source: Dataset source platform
     - modality: Data modality (fMRI, EEG, etc.)
-    - search: Search term for title/description
+    - search: Search term for dataset id, title, description and authors
     """
     try:
         with get_db_connection() as conn:
@@ -919,9 +928,9 @@ async def get_datasets(
                         params.append(f"%{m}%")
 
                 if search:
-                    filters.append("(d.title ILIKE %s OR d.description ILIKE %s OR d.authors::text ILIKE %s)")
+                    filters.append(f"({_DATASET_SEARCH_SQL.format(p='d.')})")
                     search_pattern = f"%{search}%"
-                    params.extend([search_pattern, search_pattern, search_pattern])
+                    params.extend([search_pattern] * _DATASET_SEARCH_PARAMS)
 
                 filter_sql = f" AND {' AND '.join(filters)}" if filters else ""
 
@@ -1015,7 +1024,7 @@ async def get_datasets(
 async def get_dataset_stats(
     source: Optional[str] = Query(None, description="Facet by source (applies to modality counts)"),
     modality: Optional[str] = Query(None, description="Facet by modality (applies to source counts)"),
-    search: Optional[str] = Query(None, description="Search in title and description"),
+    search: Optional[str] = Query(None, description="Search in dataset id, title, description and authors"),
 ):
     """
     Get statistics about datasets in the database.
@@ -1094,8 +1103,8 @@ async def get_dataset_stats(
                     by_source_params.extend([f"%{m}%" for m in modalities])
                     by_source_clauses.extend([sql.SQL("modality ILIKE %s")] * len(modalities))
                 if search_pattern:
-                    by_source_clauses.append(sql.SQL("(title ILIKE %s OR description ILIKE %s OR authors::text ILIKE %s)"))
-                    by_source_params.extend([search_pattern, search_pattern, search_pattern])
+                    by_source_clauses.append(sql.SQL("(" + _DATASET_SEARCH_SQL.format(p="") + ")"))
+                    by_source_params.extend([search_pattern] * _DATASET_SEARCH_PARAMS)
                 by_source_where = sql.SQL("")
                 if by_source_clauses:
                     by_source_where = sql.SQL("WHERE ") + sql.SQL(" AND ").join(by_source_clauses)
@@ -1116,8 +1125,8 @@ async def get_dataset_stats(
                     by_modality_clauses.append(sql.SQL("source = %s"))
                     by_modality_params.append(source)
                 if search_pattern:
-                    by_modality_clauses.append(sql.SQL("(title ILIKE %s OR description ILIKE %s OR authors::text ILIKE %s)"))
-                    by_modality_params.extend([search_pattern, search_pattern, search_pattern])
+                    by_modality_clauses.append(sql.SQL("(" + _DATASET_SEARCH_SQL.format(p="") + ")"))
+                    by_modality_params.extend([search_pattern] * _DATASET_SEARCH_PARAMS)
                 if modalities:
                     for m in modalities:
                         by_modality_clauses.append(sql.SQL("modality ILIKE %s"))
@@ -1161,8 +1170,8 @@ async def get_dataset_stats(
                     total_where_clauses.append(sql.SQL("source = %s"))
                     total_params.append(source)
                 if search_pattern:
-                    total_where_clauses.append(sql.SQL("(title ILIKE %s OR description ILIKE %s OR authors::text ILIKE %s)"))
-                    total_params.extend([search_pattern, search_pattern, search_pattern])
+                    total_where_clauses.append(sql.SQL("(" + _DATASET_SEARCH_SQL.format(p="") + ")"))
+                    total_params.extend([search_pattern] * _DATASET_SEARCH_PARAMS)
                 if modalities:
                     for m in modalities:
                         total_where_clauses.append(sql.SQL("modality ILIKE %s"))
@@ -1734,6 +1743,7 @@ async def get_dataset_detail(source: str, dataset_id: str):
                     "dataset": dataset,
                     "primary_papers": primary_papers,
                     "citations": citations,
+                    "tool_papers": _tool_papers(cursor, source, dataset["dataset_id"]),
                 }
     except HTTPException:
         raise
@@ -1774,6 +1784,41 @@ def _dataset_status_row(cursor, source: str, dataset_id: str) -> Dict[str, Optio
         out["dataset_status"] = row["dataset_status"]
         out["dataset_status_reason"] = row["dataset_status_reason"]
     return out
+
+
+def _tool_papers(cursor, source: str, dataset_id: str) -> List[Dict[str, Any]]:
+    """
+    The tool and specification papers (MNE-BIDS, EEG-BIDS, ...) mapped to one
+    dataset, from {prefix}_tool_paper_map (airflow/dags/utils/tool_papers.py).
+    They are never primary papers, so nothing else on the dataset page counts
+    them; citing_papers_count is how many papers cite the tool paper for this
+    dataset. Empty when the archive has no tool tables yet.
+    """
+    tables = _ARCHIVE_PAPER_TABLES.get(source)
+    if not tables:
+        return []
+    prefix, id_col = tables
+    map_tbl, cit_tbl = f"{prefix}_tool_paper_map", f"{prefix}_tool_paper_citations"
+    if not (_paper_mapping_relation_exists(cursor, map_tbl) and _paper_mapping_relation_exists(cursor, "papers")):
+        return []
+    citing = (
+        f"(SELECT COUNT(DISTINCT c.citing_paper_doi) FROM {cit_tbl} c "
+        f"WHERE c.{id_col}::text = t.{id_col}::text AND c.primary_paper_doi = t.paper_doi)::int"
+        if _paper_mapping_relation_exists(cursor, cit_tbl)
+        else "0"
+    )
+    cursor.execute(
+        f"""
+        SELECT t.paper_doi, t.tool_label, p.title AS paper_title, p.authors, p.publication_year,
+               {citing} AS citing_papers_count
+        FROM {map_tbl} t
+        LEFT JOIN papers p ON p.paper_doi = t.paper_doi
+        WHERE t.{id_col}::text = %s
+        ORDER BY citing_papers_count DESC, t.tool_label, t.paper_doi;
+        """,
+        (dataset_id,),
+    )
+    return _clean_paper_titles([dict(r) for r in cursor.fetchall()])
 
 
 def _dataset_funnel(cursor, source: str) -> Dict[str, Any]:

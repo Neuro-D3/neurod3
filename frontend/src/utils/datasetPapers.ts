@@ -1,4 +1,4 @@
-import type { DatasetDetailCitation, DatasetDetailPaper, WorkVersion } from '../services/api';
+import type { DatasetDetailCitation, DatasetDetailPaper, DatasetToolPaper, WorkVersion } from '../services/api';
 
 /** The labels the dataset page lists papers under, in display order. */
 export type PaperLabel = 'PRIMARY' | 'REUSE' | 'MENTION';
@@ -128,4 +128,35 @@ export function countByLabel(items: DatasetPaperItem[]): Record<PaperLabel, numb
     counts[item.label] += 1;
   });
   return counts;
+}
+
+export interface ToolPaperItem {
+  doi: string;
+  /** The tool or standard's name; the title when no name is known. */
+  tool: string;
+  title: string | null;
+  authors: string[];
+  year: number | null;
+  citingCount: number;
+}
+
+/**
+ * The "Tools and software" list: one entry per tool paper DOI (DOIs compared
+ * case-insensitively), most cited for this dataset first, then by name.
+ */
+export function buildToolPaperList(toolPapers: DatasetToolPaper[] | undefined): ToolPaperItem[] {
+  const items = new Map<string, ToolPaperItem>();
+  (toolPapers ?? []).forEach((t) => {
+    const key = t.paper_doi.toLowerCase();
+    if (items.has(key)) return;
+    items.set(key, {
+      doi: t.paper_doi,
+      tool: t.tool_label || t.paper_title || t.paper_doi,
+      title: t.paper_title ?? null,
+      authors: t.authors ?? [],
+      year: t.publication_year ?? null,
+      citingCount: t.citing_papers_count ?? 0,
+    });
+  });
+  return Array.from(items.values()).sort((a, b) => b.citingCount - a.citingCount || a.tool.localeCompare(b.tool));
 }

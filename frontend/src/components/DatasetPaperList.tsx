@@ -3,7 +3,7 @@ import type { DatasetDetailCitation, TrackedDatasetMetrics } from '../services/a
 import { LABEL_FILL, confidenceShort, modalityLabel, primaryQuote, reuseTypeLabel, reusedModalities } from '../utils/classification';
 import { histogram, labSplit, paperLab, rangeLabel, roleShares, yearOf } from '../utils/datasetCard';
 import { PAPER_LABELS, PAPER_LABEL_HELP, PAPER_LABEL_TEXT, countByLabel } from '../utils/datasetPapers';
-import type { DatasetPaperItem, PaperLabel } from '../utils/datasetPapers';
+import type { DatasetPaperItem, PaperLabel, ToolPaperItem } from '../utils/datasetPapers';
 import { doiUrl } from '../utils/doi';
 import { formatMonthYear, plural } from '../utils/reuseMetrics';
 import { Button, Card, CardTitle, Chip, Tag, cx } from './ui';
@@ -31,6 +31,28 @@ function formatAuthors(authors: string[], max = 3): string {
 }
 
 const LABEL_TONE: Record<PaperLabel, TagTone> = { REUSE: 'reuse', PRIMARY: 'primary', MENTION: 'mention' };
+
+function ToolPaperRow({ tool }: { tool: ToolPaperItem }) {
+  return (
+    <li className="rounded-[5px] bg-panel px-3 py-2">
+      <div className="flex items-baseline gap-2">
+        <span className="text-xs font-bold text-ink-2">{tool.tool}</span>
+        {tool.year && <span className="ml-auto shrink-0 font-mono text-[11px] tabular-nums text-muted">{tool.year}</span>}
+      </div>
+      <a
+        href={doiUrl(tool.doi)}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="mt-0.5 line-clamp-2 block text-xs leading-snug"
+      >
+        {tool.title || tool.doi}
+      </a>
+      <p className="m-0 mt-0.5 text-[11px] text-muted">
+        Cited by {plural(tool.citingCount, 'paper', 'papers')} for this dataset
+      </p>
+    </li>
+  );
+}
 
 function Evidence({ c }: { c: DatasetDetailCitation }) {
   const quote = primaryQuote(c.evidence_quotes);
@@ -272,11 +294,14 @@ function PaperColumns({ papers, sameLabByDoi }: { papers: DatasetPaperItem[]; sa
  */
 export function DatasetPaperList({
   items,
+  toolPapers = [],
   metrics,
   sameLabByDoi,
   number,
 }: {
   items: DatasetPaperItem[];
+  /** Tool and specification papers, listed collapsed at the foot of the card. */
+  toolPapers?: ToolPaperItem[];
   metrics: TrackedDatasetMetrics | null;
   /** The metrics' lab call per DOI, built once by the page so every card agrees. */
   sameLabByDoi: Map<string, boolean>;
@@ -284,6 +309,8 @@ export function DatasetPaperList({
 }) {
   const counts = countByLabel(items);
   const [filter, setFilter] = useState<PaperLabel | 'ALL'>('ALL');
+  // Collapsed by default: tool papers are not the dataset's papers.
+  const [showTools, setShowTools] = useState(false);
   const shown = filter === 'ALL' ? items : items.filter((p) => p.label === filter);
   // The detail endpoint returns at most 250 citations; say so when the metrics count more.
   const totals: Partial<Record<PaperLabel, number>> = metrics
@@ -342,6 +369,37 @@ export function DatasetPaperList({
             </p>
           ))}
         </>
+      )}
+
+      {/* Tool papers sit apart at the foot, collapsed: they are not the dataset's papers and count toward nothing. */}
+      {toolPapers.length > 0 && (
+        <div className="border-t border-line-2 pt-2.5">
+          <button
+            type="button"
+            aria-expanded={showTools}
+            aria-controls="dataset-tool-papers"
+            onClick={() => setShowTools((v) => !v)}
+            className="text-left text-xs text-muted hover:text-ink-2"
+          >
+            <span className="underline decoration-line-rule underline-offset-2">
+              Tools and software cited ({toolPapers.length})
+            </span>{' '}
+            <span aria-hidden="true">{showTools ? '▴' : '▾'}</span>
+          </button>
+          {showTools && (
+            <div id="dataset-tool-papers" className="mt-2 flex flex-col gap-2">
+              <p className="m-0 text-xs text-muted">
+                Software and data standards the dataset's metadata cites, such as the tools used to format it. Not counted
+                as primary papers, and papers citing them are not counted as reuse.
+              </p>
+              <ul className="m-0 flex list-none flex-col gap-2 p-0">
+                {toolPapers.map((tool) => (
+                  <ToolPaperRow key={tool.doi} tool={tool} />
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
       )}
     </Card>
   );
