@@ -104,6 +104,10 @@ def delete_cut_off(cursor, rows: List[Tuple[str, str, str, str]]) -> Dict[str, i
             (f"{prefix}_paper_map", ("paper_doi",)),
             (f"{prefix}_paper_citations", ("primary_paper_doi", "citing_paper_doi")),
             (f"{prefix}_paper_citation_classifications", ("primary_paper_doi", "citing_paper_doi")),
+            # Tool / specification papers (utils/tool_papers.py) refer to papers too.
+            (f"{prefix}_tool_paper_map", ("paper_doi",)),
+            (f"{prefix}_tool_paper_citations", ("primary_paper_doi", "citing_paper_doi")),
+            (f"{prefix}_tool_paper_citation_classifications", ("primary_paper_doi", "citing_paper_doi")),
         ):
             if _existing(cursor, table):
                 references += [f"SELECT 1 FROM {table} WHERE {c} = p.paper_doi" for c in columns]

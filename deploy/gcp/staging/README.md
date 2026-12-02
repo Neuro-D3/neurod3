@@ -132,6 +132,22 @@ an existing VM are in [DEPLOY.md](DEPLOY.md).
 - **Static frontend (optional)** — a `npm run build` + nginx image is a later
   cost/perf optimization over the dev server (Oracle also runs the dev server).
 
+### Tool and specification paper cleanup (one-time, Dec 2026)
+Paper mapping used to store tool and specification papers as a dataset's primary
+paper: MNE-BIDS, EEG-BIDS, the BIDS paper and others listed in
+`airflow/dags/utils/tool_papers.py`. Mapping now keeps them in the
+`*_tool_paper_*` tables instead. `tool-paper-cleanup.sh` moves the rows stored
+before that, then re-maps the datasets left without a primary paper:
+
+```powershell
+gcloud compute ssh neuro-d3-airflow --zone us-west1-a --tunnel-through-iap --command "sudo bash /opt/neuro-d3/deploy/gcp/staging/tool-paper-cleanup.sh"
+```
+
+How it behaves:
+- **Nothing is deleted.** Mappings, citation links and classifications move to the tool tables.
+- **Safe to re-run.** It won't start a re-map while one of that DAG's runs is queued or running. Re-run it once that run finishes to pick up anything left.
+- **Paused DAGs.** If an archive's mapping DAG is paused, the script warns you, because the re-map stays queued until you unpause it.
+
 ## Monitoring and alerts
 
 Defined in `monitoring.tf`. Alerts go by email to `var.alert_emails`

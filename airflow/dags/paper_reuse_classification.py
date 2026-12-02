@@ -76,6 +76,7 @@ try:
         TEXT_STATUS_FULL,
     )
     from utils.find_reuse_core import Telemetry, NOT_A_PAPER_PATTERN
+    from utils.tool_papers import ARCHIVES as TOOL_PAPER_ARCHIVES, ensure_tool_paper_tables
 except ImportError:  # pragma: no cover - direct import outside the dags folder
     from dags.utils.database import get_db_connection, ensure_paper_reuse_classification_columns
     from dags.utils.targeting import requested_dataset_ids, requested_ids, sql_id_list
@@ -100,6 +101,7 @@ except ImportError:  # pragma: no cover - direct import outside the dags folder
         TEXT_STATUS_FULL,
     )
     from dags.utils.find_reuse_core import Telemetry, NOT_A_PAPER_PATTERN
+    from dags.utils.tool_papers import ARCHIVES as TOOL_PAPER_ARCHIVES, ensure_tool_paper_tables
 
 logger = logging.getLogger(__name__)
 
@@ -114,11 +116,28 @@ _DANDI_ROW = ("dandi", "dandi_paper_citations", "dandi_paper_citation_classifica
 _OPENNEURO_ROW = ("openneuro", "openneuro_paper_citations", "openneuro_paper_citation_classifications", "openneuro_id")
 _CRCNS_ROW = ("crcns", "crcns_paper_citations", "crcns_paper_citation_classifications", "crcns_id")
 _SPARC_ROW = ("sparc", "sparc_paper_citations", "sparc_paper_citation_classifications", "sparc_id")
-_SOURCE_ROWS = {row[0]: row for row in (_DANDI_ROW, _OPENNEURO_ROW, _CRCNS_ROW, _SPARC_ROW)}
+_PRIMARY_ROWS = (_DANDI_ROW, _OPENNEURO_ROW, _CRCNS_ROW, _SPARC_ROW)
+
+# Pairs whose cited paper is a tool or specification paper (MNE-BIDS, EEG-BIDS,
+# ...; utils/tool_papers.py). Same columns as the primary tables; classified
+# only with include_tool_papers=True, and never counted as a dataset's reuse.
+_TOOL_SUFFIX = "_tool"
+_TOOL_ROWS = tuple(
+    (f"{key}{_TOOL_SUFFIX}", f"{key}_tool_paper_citations", f"{key}_tool_paper_citation_classifications", id_col)
+    for key, _cit, _cls, id_col in _PRIMARY_ROWS
+)
+_SOURCE_ROWS = {row[0]: row for row in _PRIMARY_ROWS + _TOOL_ROWS}
 
 # internal_key -> unified_datasets.source label and per-source dataset table
 _UNIFIED_SOURCE_LABEL = {"dandi": "DANDI", "openneuro": "OpenNeuro", "crcns": "CRCNS", "sparc": "SPARC"}
 _DATASET_TABLE = {"dandi": "dandi_dataset", "openneuro": "openneuro_dataset", "crcns": "crcns_dataset", "sparc": "sparc_dataset"}
+for _key in list(_UNIFIED_SOURCE_LABEL):
+    _UNIFIED_SOURCE_LABEL[f"{_key}{_TOOL_SUFFIX}"] = _UNIFIED_SOURCE_LABEL[_key]
+    _DATASET_TABLE[f"{_key}{_TOOL_SUFFIX}"] = _DATASET_TABLE[_key]
+
+
+def _is_tool_source(source_name: str) -> bool:
+    return source_name.endswith(_TOOL_SUFFIX)
 
 STATUS_CLASSIFIED = "classified"
 STATUS_ERROR = "error"
@@ -163,14 +182,16 @@ def _normalize_repository_filter(raw: Any) -> str:
     return "all"
 
 
-def _citation_table_sources_for_filter(canonical: str) -> List[Tuple[str, str, str, str]]:
-    """Repositories that have paper citation + classification tables."""
+def _citation_table_sources_for_filter(canonical: str, include_tool_papers: bool = False) -> List[Tuple[str, str, str, str]]:
+    """
+    Repositories that have paper citation + classification tables; with
+    include_tool_papers, their tool-paper tables come after all primary ones,
+    so a capped run fills up with primary pairs first.
+    """
+    rows = _PRIMARY_ROWS + (_TOOL_ROWS if include_tool_papers else ())
     if canonical == "all":
-        return [_DANDI_ROW, _OPENNEURO_ROW, _CRCNS_ROW, _SPARC_ROW]
-    for row in _SOURCE_ROWS.values():
-        if _UNIFIED_SOURCE_LABEL[row[0]] == canonical:
-            return [row]
-    return []
+        return list(rows)
+    return [row for row in rows if _UNIFIED_SOURCE_LABEL[row[0]] == canonical]
 
 
 def _resolve_model(raw: Any) -> str:
@@ -332,8 +353,12 @@ def create_classification_schema(**context) -> Dict[str, Any]:
     """Add the whole-paper classification columns and the runs table (idempotent)."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
+        # Tool-paper tables first, so the column check below covers them too.
+        tool_tables = [t for prefix, id_col in TOOL_PAPER_ARCHIVES for t in ensure_tool_paper_tables(cursor, prefix, id_col)]
         touched = ensure_paper_reuse_classification_columns(cursor)
         conn.commit()
+    if tool_tables:
+        logger.info("Tool-paper tables created or updated: %s", tool_tables)
     logger.info("Classification schema ensured: %s", touched)
     return touched
 
@@ -392,8 +417,9 @@ def fetch_unclassified_edges(**context) -> List[Dict[str, Any]]:
     reclassify = bool(params.get("reclassify_existing", False))
     mix_publishers = bool(params.get("mix_publishers", False))
     model = _resolve_model(params.get("model"))
+    include_tool_papers = bool(params.get("include_tool_papers", False))
 
-    sources = _citation_table_sources_for_filter(repo)
+    sources = _citation_table_sources_for_filter(repo, include_tool_papers)
     if not sources:
         logger.info("source_filter=%s has no citation tables; returning 0 edges.", repo)
         return []
@@ -412,6 +438,10 @@ def fetch_unclassified_edges(**context) -> List[Dict[str, Any]]:
             if not sources:
                 logger.info("No citation / classification tables exist yet; run the paper-mapping DAGs first.")
                 return []
+        elif include_tool_papers:
+            # Tool tables exist only once mapping or the schema task has run.
+            sources = ([r for r in sources if not _is_tool_source(r[0])]
+                       + _drop_sources_with_missing_tables(cursor, [r for r in sources if _is_tool_source(r[0])]))
 
         status_sql, status_params = _candidate_status_filter(reclassify, PROMPT_VERSION, model)
         # Rows stored before mapping skipped non-paper DOIs (eLife assessments,
@@ -439,7 +469,9 @@ def fetch_unclassified_edges(**context) -> List[Dict[str, Any]]:
                     cursor, source_name, cit_table, cls_table, id_col, remaining, source_sql, status_params,
                     mix_publishers=mix_publishers, first_dois=first_dois))
 
-            if scope in ("primary_only", "both") and (max_edges <= 0 or len(edges) < max_edges):
+            # A tool paper is not the dataset's own paper: no direct (primary) pairs for it.
+            if (scope in ("primary_only", "both") and not _is_tool_source(source_name)
+                    and (max_edges <= 0 or len(edges) < max_edges)):
                 remaining = max_edges - len(edges) if max_edges > 0 else None
                 edges.extend(_fetch_primary_candidates(
                     cursor, source_name, cit_table, cls_table, id_col, remaining, source_sql, status_params))
@@ -448,8 +480,9 @@ def fetch_unclassified_edges(**context) -> List[Dict[str, Any]]:
         edges = edges[:max_edges]
 
     logger.info(
-        "Fetched %d edges to classify (source_filter=%s, scope=%s, reclassify=%s, mix_publishers=%s, prompt_version=%s, model=%s)",
-        len(edges), repo, scope, reclassify, mix_publishers, PROMPT_VERSION, model,
+        "Fetched %d edges to classify (source_filter=%s, scope=%s, reclassify=%s, mix_publishers=%s, "
+        "include_tool_papers=%s, prompt_version=%s, model=%s)",
+        len(edges), repo, scope, reclassify, mix_publishers, include_tool_papers, PROMPT_VERSION, model,
     )
     return edges
 
@@ -930,7 +963,7 @@ def summarize_classification_run(**context):
         "model", "reasoning_effort", "classification_scope", "source_filter", "max_edges_per_run",
         "batch_size", "dry_run", "reclassify_existing", "fetch_missing_fulltext",
         "temperature", "max_tokens", "max_input_chars", "max_retries", "min_credit_usd", "mix_publishers",
-        "dataset_ids", "include_citing_dois",
+        "dataset_ids", "include_citing_dois", "include_tool_papers",
     )}
     with get_db_connection() as conn:
         cursor = conn.cursor()
@@ -975,6 +1008,9 @@ def _build_dag_params() -> Dict[str, Any]:
         "dry_run": False,
         "reclassify_existing": False,
         "mix_publishers": False,
+        # Also classify pairs whose cited paper is a tool / specification paper
+        # (utils/tool_papers.py). Off: those pairs are kept but never sent.
+        "include_tool_papers": False,
         # Classify only pairs for these datasets (use with source_filter). Empty = all.
         "dataset_ids": [],
         # Put these citing papers' pairs first (with reclassify_existing to redo
@@ -1000,6 +1036,11 @@ def _build_dag_params() -> Dict[str, Any]:
                                     description="Off: pairs in citing-DOI order (a small run sees one publisher, "
                                                 "e.g. 10.1002 = Wiley). On: round-robin across DOI prefixes for a "
                                                 "mixed sample; reruns continue the same order.")
+        p["include_tool_papers"] = Param(False, type="boolean", title="Include tool / specification papers",
+                                         description="Also classify papers citing a dataset's tool or specification "
+                                                     "paper (MNE-BIDS, EEG-BIDS, ...; utils/tool_papers.py). Results go "
+                                                     "to the *_tool_paper_citation_classifications tables and are not "
+                                                     "counted as the dataset's reuse.")
         p["min_credit_usd"] = Param(5.0, type="number", title="Minimum OpenRouter credit",
                                     description="Abort before classifying if the key's remaining credit is below this.")
         p["source_filter"] = Param(

@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 import requests
 
+from utils.tool_papers import mark_tool_papers
 from utils.find_reuse_core import (
     Telemetry,
     drop_cut_off_papers,
@@ -264,7 +265,7 @@ def resolve_papers_for_crcns_dataset(
         out.append(paper)
 
     return CrcnsPaperResolutionResult(
-        papers=drop_cut_off_papers(out),
+        papers=mark_tool_papers(drop_cut_off_papers(out)),
         telemetry=telemetry.to_dict(),
         reason=None,
         error=None,
