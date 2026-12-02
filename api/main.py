@@ -1734,6 +1734,7 @@ async def get_dataset_detail(source: str, dataset_id: str):
                     "dataset": dataset,
                     "primary_papers": primary_papers,
                     "citations": citations,
+                    "tool_papers": _tool_papers(cursor, source, dataset["dataset_id"]),
                 }
     except HTTPException:
         raise
@@ -1774,6 +1775,41 @@ def _dataset_status_row(cursor, source: str, dataset_id: str) -> Dict[str, Optio
         out["dataset_status"] = row["dataset_status"]
         out["dataset_status_reason"] = row["dataset_status_reason"]
     return out
+
+
+def _tool_papers(cursor, source: str, dataset_id: str) -> List[Dict[str, Any]]:
+    """
+    The tool and specification papers (MNE-BIDS, EEG-BIDS, ...) mapped to one
+    dataset, from {prefix}_tool_paper_map (airflow/dags/utils/tool_papers.py).
+    They are never primary papers, so nothing else on the dataset page counts
+    them; citing_papers_count is how many papers cite the tool paper for this
+    dataset. Empty when the archive has no tool tables yet.
+    """
+    tables = _ARCHIVE_PAPER_TABLES.get(source)
+    if not tables:
+        return []
+    prefix, id_col = tables
+    map_tbl, cit_tbl = f"{prefix}_tool_paper_map", f"{prefix}_tool_paper_citations"
+    if not (_paper_mapping_relation_exists(cursor, map_tbl) and _paper_mapping_relation_exists(cursor, "papers")):
+        return []
+    citing = (
+        f"(SELECT COUNT(DISTINCT c.citing_paper_doi) FROM {cit_tbl} c "
+        f"WHERE c.{id_col}::text = t.{id_col}::text AND c.primary_paper_doi = t.paper_doi)::int"
+        if _paper_mapping_relation_exists(cursor, cit_tbl)
+        else "0"
+    )
+    cursor.execute(
+        f"""
+        SELECT t.paper_doi, t.tool_label, p.title AS paper_title, p.authors, p.publication_year,
+               {citing} AS citing_papers_count
+        FROM {map_tbl} t
+        LEFT JOIN papers p ON p.paper_doi = t.paper_doi
+        WHERE t.{id_col}::text = %s
+        ORDER BY citing_papers_count DESC, t.tool_label, t.paper_doi;
+        """,
+        (dataset_id,),
+    )
+    return _clean_paper_titles([dict(r) for r in cursor.fetchall()])
 
 
 def _dataset_funnel(cursor, source: str) -> Dict[str, Any]:

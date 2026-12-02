@@ -20,7 +20,7 @@ import {
   SubTitle,
   cx,
 } from '../components/ui';
-import { buildPaperList, countByLabel } from '../utils/datasetPapers';
+import { buildPaperList, buildToolPaperList, countByLabel } from '../utils/datasetPapers';
 import type { DatasetPaperItem } from '../utils/datasetPapers';
 import {
   CITATION_LINKS_LOADED,
@@ -533,6 +533,7 @@ export default function DatasetDetailPage() {
   const trackedMetrics = metrics?.tracked ? metrics : null;
   const metricsTracked = metrics ? metrics.tracked : true;
   const papers = useMemo(() => (data ? buildPaperList(data.primary_papers, data.citations) : []), [data]);
+  const toolPapers = useMemo(() => buildToolPaperList(data?.tool_papers), [data]);
   const sameLabByDoi = useMemo(
     () => new Map((trackedMetrics?.reuse_papers ?? []).map((p) => [p.doi, p.same_lab])),
     [trackedMetrics],
@@ -602,7 +603,7 @@ export default function DatasetDetailPage() {
             error={metricsError}
             untrackedNote={`Reuse metrics are not tracked for ${ds.source} yet: no citing papers have been mapped for this archive.`}
           />
-          <DatasetPaperList number={2} items={papers} metrics={trackedMetrics} sameLabByDoi={sameLabByDoi} />
+          <DatasetPaperList number={2} items={papers} toolPapers={toolPapers} metrics={trackedMetrics} sameLabByDoi={sameLabByDoi} />
         </div>
         <div className="flex min-w-0 flex-col gap-6 md:col-span-2 md:grid md:grid-cols-2 md:gap-6 xl:col-span-1 xl:flex">
           {hasReuse && (

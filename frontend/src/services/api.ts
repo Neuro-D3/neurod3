@@ -247,6 +247,21 @@ export interface DatasetDetailPaper {
   citing_works_count?: number;
 }
 
+/**
+ * A tool or specification paper (MNE-BIDS, EEG-BIDS, ...) the dataset's
+ * metadata cites. Kept apart from primary papers: not counted anywhere else.
+ */
+export interface DatasetToolPaper {
+  paper_doi: string;
+  /** The tool or standard's name, e.g. "MNE-BIDS". */
+  tool_label?: string | null;
+  paper_title?: string | null;
+  authors?: string[] | null;
+  publication_year?: number | null;
+  /** Papers citing this tool paper for this dataset. */
+  citing_papers_count: number;
+}
+
 export interface DatasetDetailCitation extends ClassificationFields {
   primary_paper_doi: string;
   primary_paper_title?: string | null;
@@ -343,6 +358,8 @@ export interface DatasetDetailResponse {
   };
   primary_papers: DatasetDetailPaper[];
   citations: DatasetDetailCitation[];
+  /** Absent from APIs older than the tool-papers split. */
+  tool_papers?: DatasetToolPaper[];
 }
 
 /**

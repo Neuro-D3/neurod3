@@ -1,5 +1,5 @@
 import type { DatasetDetailCitation, DatasetDetailPaper } from '../services/api';
-import { buildPaperList, countByLabel } from './datasetPapers';
+import { buildPaperList, buildToolPaperList, countByLabel } from './datasetPapers';
 
 function primary(doi: string, date: string, extra: Partial<DatasetDetailPaper> = {}): DatasetDetailPaper {
   return { paper_doi: doi, paper_title: `Primary ${doi}`, publication_date: date, citing_papers_count: 10, ...extra };
@@ -122,5 +122,39 @@ describe('buildPaperList', () => {
   it('counts by label', () => {
     const items = buildPaperList([primary('10.1/p1', '2017')], [citing('10.1/r', 'REUSE', null), citing('10.1/m', 'MENTION', null)]);
     expect(countByLabel(items)).toEqual({ PRIMARY: 1, REUSE: 1, MENTION: 1 });
+  });
+});
+
+describe('buildToolPaperList', () => {
+  it('is empty when the API sends no tool papers', () => {
+    expect(buildToolPaperList(undefined)).toEqual([]);
+    expect(buildToolPaperList([])).toEqual([]);
+  });
+
+  it('lists each DOI once, most cited first, then by name', () => {
+    const items = buildToolPaperList([
+      { paper_doi: '10.1038/sdata.2016.44', tool_label: 'BIDS', citing_papers_count: 3 },
+      { paper_doi: '10.21105/joss.01896', tool_label: 'MNE-BIDS', paper_title: 'MNE-BIDS: Organizing data', authors: ['Appelhoff, S.'], publication_year: 2019, citing_papers_count: 517 },
+      { paper_doi: '10.21105/JOSS.01896', tool_label: 'MNE-BIDS', citing_papers_count: 517 },
+      { paper_doi: '10.1038/s41597-019-0104-8', tool_label: 'EEG-BIDS', citing_papers_count: 3 },
+    ]);
+    expect(items.map((t) => t.tool)).toEqual(['MNE-BIDS', 'BIDS', 'EEG-BIDS']);
+    expect(items[0]).toEqual({
+      doi: '10.21105/joss.01896',
+      tool: 'MNE-BIDS',
+      title: 'MNE-BIDS: Organizing data',
+      authors: ['Appelhoff, S.'],
+      year: 2019,
+      citingCount: 517,
+    });
+  });
+
+  it('names a tool paper by its title or DOI when it has no tool name', () => {
+    const [byTitle, byDoi] = buildToolPaperList([
+      { paper_doi: '10.1/a', paper_title: 'A toolbox', citing_papers_count: 2 },
+      { paper_doi: '10.1/b', citing_papers_count: 1 },
+    ]);
+    expect(byTitle.tool).toBe('A toolbox');
+    expect(byDoi.tool).toBe('10.1/b');
   });
 });
