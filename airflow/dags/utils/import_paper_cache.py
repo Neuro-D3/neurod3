@@ -10,7 +10,8 @@ airflow/output/paper_text_fetcher, on staging the GCS bucket mounted there):
 - replaced:  ours is metadata only (an abstract or a landing page)
 - skipped:   ours already has full text (never overwritten), the imported
              entry is metadata only (the fetcher ignores those after 7 days
-             anyway), macOS "._" files, unreadable files, entries without a DOI
+             anyway), macOS "._" files, unreadable files, entries without a DOI (or with
+             one that is not a string)
 
 Entries are written through the fetcher's own TextCache.put, so they get the
 current file name and format, and each write is atomic. Re-running finds
@@ -107,12 +108,18 @@ def _outcome(path: Path, cache, apply: bool) -> str:
         return "unreadable"
     if not isinstance(entry, dict) or not isinstance(entry.get("text"), str):
         return "unreadable"
-    doi = (entry.get("doi") or "").strip().lower()
+    doi = entry.get("doi")
+    doi = doi.strip().lower() if isinstance(doi, str) else ""
     if not doi:
         return "no_doi"
     if not _is_full(entry):
         return "metadata_only"
 
+    # Read ours as the very last step before writing, so the window in which a
+    # running DAG could store full text we then overwrite is one cache read
+    # long. The cache has no compare-and-swap (and gcsfuse no hard links for a
+    # no-clobber write), so the window cannot be closed; inside it the worst
+    # case is the DAG's full text replaced by Ben's full text for the same DOI.
     ours = cache.get(doi)
     if ours is not None and ours[2]:
         return "already_full"

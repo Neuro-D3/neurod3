@@ -39,6 +39,7 @@ def ben(tmp_path):
     (src / "._10.1002_new.1.json").write_bytes(b"\x00\x05\x16\x07Mac OS X")
     (src / "broken.json").write_text("{not json", encoding="utf-8")
     _write(src, "nodoi.json", text=BODY, source="x", has_full_text=True)
+    _write(src, "numericdoi.json", doi=12345, text=BODY, source="x", has_full_text=True)
     (src / "preprint_cache").mkdir()
     return src
 
@@ -58,7 +59,7 @@ def test_lists_without_writing(ben, ours, monkeypatch):
     counts = I.import_cache(ben, ours, report=lambda _: None)
     assert counts == {
         "added": 2, "replaced": 1, "already_full": 1, "metadata_only": 1,
-        "macos_junk": 1, "unreadable": 1, "no_doi": 1, "write_failed": 0,
+        "macos_junk": 1, "unreadable": 1, "no_doi": 2, "write_failed": 0,
     }
     assert sorted(p.name for p in ours.iterdir()) == before
 
@@ -119,3 +120,13 @@ def test_full_text_flag_wins_and_unflagged_entries_are_judged_by_the_fetcher(mon
     assert I._is_full({"text": BODY, "source": "europe_pmc"}) is True
     assert I._is_full({"text": BODY, "source": "crossref"}) is False
     assert seen == ["europe_pmc", "crossref"]
+
+
+def test_full_text_written_meanwhile_is_not_overwritten(ben, ours, monkeypatch):
+    """Ours is read just before each write: full text a DAG stored after the
+    import started (here: before the import reaches the DOI) is kept."""
+    monkeypatch.setattr(I, "_is_full", lambda e: e.get("has_full_text", True))
+    TextCache(ours, metadata_ttl_days=None).put("10.1002/upgrade", "DAG full text. " * 50, "ncbi_pmc", True)
+    counts = I.import_cache(ben, ours, apply=True, report=lambda _: None)
+    assert (counts["replaced"], counts["already_full"]) == (0, 2)
+    assert TextCache(ours, metadata_ttl_days=None).get("10.1002/upgrade")[0].startswith("DAG full text.")

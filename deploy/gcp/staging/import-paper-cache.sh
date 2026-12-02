@@ -38,8 +38,12 @@ in_airflow() { bash "$COMPOSE" exec -T "$SERVICE" bash -c "cd /opt/airflow/dags 
 
 mkdir -p "$STATE_DIR"
 
-# A run in progress holds the lock: show where it is and stop.
-if ! flock -n "$LOCK" true; then
+# One lock, taken here and held to the end: through the checks below and then,
+# because the background import inherits fd 9, until that import exits. A
+# second invocation meanwhile only reports progress; it never touches the log
+# or starts a second import.
+exec 9>"$LOCK"
+if ! flock -n 9; then
   say "Import of $IMPORT_NAME is running"
   grep -E '^Iterated through' "$LOG" | tail -n 1 || echo "(starting; no progress line yet)"
   echo "Run this command again to check progress. Full log on the VM: $LOG"
@@ -67,7 +71,7 @@ count="$(in_airflow "test -d '$IMPORT_DIR' && find '$IMPORT_DIR' -maxdepth 1 -ty
 echo "$count JSON files in gs://neuro-d3-staging-paper-mapping/_imports/$IMPORT_NAME"
 
 say "3/3 Starting the import in the background"
-nohup flock "$LOCK" bash "$COMPOSE" exec -T "$SERVICE" bash -c \
+nohup bash "$COMPOSE" exec -T "$SERVICE" bash -c \
   "cd /opt/airflow/dags && python -W ignore -m utils.import_paper_cache '$IMPORT_DIR' --apply --label 'Ben paper cache on staging'" \
   </dev/null >"$LOG" 2>&1 &
 sleep 5
