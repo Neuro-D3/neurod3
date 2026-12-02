@@ -148,6 +148,38 @@ How it behaves:
 - **Safe to re-run.** It won't start a re-map while one of that DAG's runs is queued or running. Re-run it once that run finishes to pick up anything left.
 - **Paused DAGs.** If an archive's mapping DAG is paused, the script warns you, because the re-map stays queued until you unpause it.
 
+### Importing a paper cache from another run (Dec 2026)
+Ben's run left a paper-text-fetcher cache (about 84k papers, 73k with full text).
+`airflow/dags/utils/import_paper_cache.py` copies the full-text entries we lack
+into our cache, and replaces entries where ours is metadata only. Full text we
+already have is never overwritten. The cache is data: it lives in the bucket
+and, locally, in the git-ignored `airflow/output/`; it is never committed.
+
+1. Upload the cache folder into the bucket, from your machine (skips macOS `._` files):
+
+   ```powershell
+   gcloud storage rsync "C:\Users\rosen\Downloads\paper_cache\.paper_cache" gs://neuro-d3-staging-paper-mapping/_imports/ben-paper-cache --recursive --exclude="(^|/)\._"
+   ```
+
+2. Start the import on the VM. Run the same command again to see its progress
+   ("Iterated through 55% of ...") and, once finished, its result:
+
+   ```powershell
+   gcloud compute ssh neuro-d3-airflow --zone us-west1-a --tunnel-through-iap --command "sudo bash /opt/neuro-d3/deploy/gcp/staging/import-paper-cache.sh"
+   ```
+
+How it behaves:
+- **Runs in the background** on the VM, so a dropped SSH session doesn't stop it. The log is at `/var/lib/neuro-d3/import-paper-cache/ben-paper-cache.log`.
+- **DAGs keep running.** The cache only gains files.
+- **Safe to re-run.** A second import finds nothing left to do.
+- **Afterwards**, `gcloud storage rm -r gs://neuro-d3-staging-paper-mapping/_imports/ben-paper-cache` removes the uploaded copy.
+
+Locally, the same import into `airflow/output/paper_text_fetcher`:
+
+```powershell
+docker run --rm -v "$env:USERPROFILE\Downloads\paper_cache\.paper_cache:/import:ro" -v "${PWD}\airflow\output\paper_text_fetcher:/opt/airflow/output/paper_text_fetcher" -v "${PWD}\airflow\dags:/opt/airflow/dags:ro" -w /opt/airflow/dags --entrypoint python d3-airflow-scheduler -m utils.import_paper_cache /import --apply
+```
+
 ## Monitoring and alerts
 
 Defined in `monitoring.tf`. Alerts go by email to `var.alert_emails`

@@ -1,0 +1,4 @@
+# Build context is ./airflow; the image only COPYs requirements.txt.
+# Keep the paper cache and run artifacts (GBs, git-ignored) out of the context.
+output/
+logs/
