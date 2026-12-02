@@ -181,41 +181,83 @@ export function reuseTypeBreakdown(
 }
 
 /**
- * Short, true statements derived from the metrics, for
- * the Takeaways part of the notes card. They add to the Impact tiles rather
- * than repeat them, so the lab split and the latest reuse are left out.
- * Empty when there is nothing to say yet.
+ * Takeaways speak about how the data is used only once enough citing papers
+ * are classified: at least half of them, and at least this many unless every
+ * citing paper is classified. Below that a share like "1 of 1" reads as a
+ * finding when it is one paper out of 99.
+ */
+export const TAKEAWAY_MIN_CLASSIFIED = 10;
+
+export function enoughClassified(metrics: TrackedDatasetMetrics): boolean {
+  const { classified, citing_papers: citing } = metrics.coverage;
+  if (classified === 0 || classified * 2 < citing) return false;
+  return classified >= TAKEAWAY_MIN_CLASSIFIED || classified >= citing;
+}
+
+/**
+ * Short, true statements derived from the metrics, for the Takeaways part of
+ * the notes card. They add to the Impact tiles rather than repeat them.
+ * Empty when nothing is classified yet (the card says so).
+ *
+ * - First reuse counts another lab's only: the dataset's own lab using its
+ *   data is not news. With an undated reuse it is the earliest dated one. Reuse dated before the release (OpenNeuro's release is
+ *   the first upload, which can follow papers that used the data) says so.
+ * - The split names every classified paper (reuse, mention, neither), and is
+ *   held back while too few are classified (enoughClassified).
  */
 export function takeaways(ds: DatasetRecord, metrics: TrackedDatasetMetrics | null): string[] {
   const out: string[] = [];
   if (!metrics) return out;
   const reuse = metrics.reuse_count;
   const mentions = metrics.mention_count;
-  const classified = metrics.coverage.classified;
+  const { classified, citing_papers: citing } = metrics.coverage;
+  if (classified === 0) return out;
+  const enough = enoughClassified(metrics);
 
-  const firstReuseYear = metrics.per_year.find((y) => y.reuse > 0)?.year ?? null;
   const releaseYear = yearOf(metrics.published ?? ds.created_at);
-  if (firstReuseYear !== null && releaseYear !== null) {
-    const gap = firstReuseYear - releaseYear;
+  const independent = metrics.reuse_papers.filter((p) => !p.same_lab).map((p) => yearOf(p.first_date));
+  const independentYears = independent.filter((y): y is number => y !== null);
+  if (independentYears.length && releaseYear !== null) {
+    const first = Math.min(...independentYears);
+    const gap = first - releaseYear;
+    // An undated reuse could be older than every dated one, so "first" would overclaim.
+    const lead =
+      independentYears.length < independent.length
+        ? 'Earliest dated reuse by another lab'
+        : enough
+          ? 'First reuse by another lab'
+          : 'Earliest reuse by another lab found so far';
     out.push(
-      gap <= 0
-        ? `First reuse came in ${firstReuseYear}, the year of release.`
-        : `First reuse came in ${firstReuseYear}, ${plural(gap, 'year', 'years')} after release.`,
+      gap < 0
+        ? `${lead} came in ${first}, before the dataset's public release in ${releaseYear}.`
+        : gap === 0
+          ? `${lead} came in ${first}, the year of release.`
+          : `${lead} came in ${first}, ${plural(gap, 'year', 'years')} after release.`,
+    );
+  } else if (reuse > 0 && metrics.reuse_papers.length > 0 && metrics.reuse_papers.every((p) => p.same_lab)) {
+    out.push(
+      reuse === 1
+        ? 'The one reuse found so far is by the dataset’s own lab.'
+        : `All ${reuse} reuses found so far are by the dataset’s own lab.`,
     );
   }
 
-  // "Most" only when it is more than half of the classified citing papers.
-  if (classified > 0 && reuse === 0) {
-    out.push(`No reuse found yet among ${plural(classified, 'classified citing paper', 'classified citing papers')}.`);
-  } else if (classified > 0 && mentions * 2 > classified) {
-    out.push(`Most classified citing papers mention it without reusing it: ${mentions} of ${classified}.`);
-  } else if (classified > 0 && reuse * 2 > classified) {
-    out.push(`Most classified citing papers reused the data: ${reuse} of ${classified}.`);
-  } else if (classified > 0) {
-    out.push(`Of ${plural(classified, 'classified citing paper', 'classified citing papers')}, ${reuse} reused the data and ${mentions} mentioned it.`);
+  if (!enough) {
+    out.push(
+      `Only ${classified.toLocaleString('en-US')} of ${plural(citing, 'citing paper', 'citing papers')} classified so far: too few to say how the data is used.`,
+    );
+    return out;
   }
-  // No "N primary papers with M citing works": summing each paper's count
-  // counts a paper that cites two of them twice (816 vs 553 on DANDI:000070).
+  // Classified papers that are neither reuse nor mention: labelled Neither, or
+  // the dataset's own primary paper citing another of its papers.
+  const neither = Math.max(0, classified - reuse - mentions);
+  const n = (x: number) => x.toLocaleString('en-US');
+  const parts = [`${n(reuse)} reused the data`, `${n(mentions)} mentioned it`];
+  if (neither) parts.push(`${n(neither)} did neither`);
+  out.push(
+    `Of ${plural(classified, 'classified citing paper', 'classified citing papers')}: ` +
+      `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}.`,
+  );
   return out;
 }
 
@@ -246,7 +288,13 @@ export function caveats(
       out.push(`Impact counts are lower bounds: of ${plural(c.citing_papers, 'citing paper', 'citing papers')}, ${gaps.join(' and ')}.`);
     }
     const undated = metrics.undated.reuse + metrics.undated.mentions;
-    if (undated > 0) out.push(`${plural(undated, 'labelled paper has', 'labelled papers have')} no publication date and are not in the per-year chart.`);
+    if (undated > 0) {
+      out.push(
+        undated === 1
+          ? '1 labelled paper has no publication date and is not in the per-year chart.'
+          : `${undated.toLocaleString('en-US')} labelled papers have no publication date and are not in the per-year chart.`,
+      );
+    }
     // The detail endpoint returns at most CITATION_LINKS_LOADED rows (api/main.py), one per
     // primary paper and citing paper pair, so a citing paper can take several of them.
     if (citationsShown >= CITATION_LINKS_LOADED) {
@@ -255,7 +303,7 @@ export function caveats(
       );
     }
   }
-  out.push('Reuse and mention labels are assigned by a language model from each citing paper’s full text, with verified quotes.');
+  out.push('Reuse and mention labels are assigned by a language model from each citing paper’s full text. Its supporting quotes are checked against the text, and any that do not match are flagged.');
   out.push('Citing papers come from OpenAlex, which indexes most but not all of the literature.');
   return out;
 }

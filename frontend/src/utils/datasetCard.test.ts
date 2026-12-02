@@ -5,6 +5,7 @@ import {
   citationText,
   contributorRoles,
   downloadCommand,
+  enoughClassified,
   histogram,
   labSplit,
   paperLab,
@@ -167,29 +168,110 @@ describe('reuseTypeBreakdown', () => {
 });
 
 describe('takeaways', () => {
-  it('adds first reuse and the mention majority, not what the Impact tiles already show', () => {
-    expect(takeaways(dataset, metrics)).toEqual([
-      'First reuse came in 2022, 1 year after release.',
-      'Most classified citing papers mention it without reusing it: 11 of 14.',
+  const reusePaper = (first_date: string | null, same_lab: boolean) => ({
+    doi: `10.1/${first_date}-${same_lab}`,
+    author_count: 2,
+    first_date,
+    same_lab,
+    same_lab_basis: same_lab ? (['author_names'] as const).slice() : [],
+  });
+  // 14 of 20 citing papers classified: enough to speak about use.
+  const covered = {
+    ...metrics,
+    reuse_papers: [reusePaper('2022-03-01', true), reusePaper('2023-05-01', false), reusePaper('2023-11-01', false)],
+  };
+
+  it('gives the first reuse by another lab and the full split', () => {
+    expect(takeaways(dataset, covered)).toEqual([
+      'First reuse by another lab came in 2023, 2 years after release.',
+      'Of 14 classified citing papers: 3 reused the data and 11 mentioned it.',
     ]);
   });
-  it('only says "most" for more than half of the classified papers', () => {
-    // 6 mentions and 3 reuses of 14 classified: neither is a majority.
-    const split = { ...metrics, mention_count: 6, coverage: { ...metrics.coverage, classified: 14 } };
-    expect(takeaways(dataset, split)).toContain('Of 14 classified citing papers, 3 reused the data and 6 mentioned it.');
-    const reuseHeavy = { ...metrics, reuse_count: 9, mention_count: 2 };
-    expect(takeaways(dataset, reuseHeavy)).toContain('Most classified citing papers reused the data: 9 of 14.');
+  it('names the classified papers that did neither', () => {
+    const withNeither = { ...covered, mention_count: 6 };
+    expect(takeaways(dataset, withNeither)).toContain(
+      'Of 14 classified citing papers: 3 reused the data, 6 mentioned it and 5 did neither.',
+    );
+  });
+  it('holds back the split while too few citing papers are classified', () => {
+    // dandi/000253: 1 of 99 classified, that one a reuse.
+    const thin = {
+      ...metrics,
+      reuse_count: 1,
+      mention_count: 0,
+      coverage: { citing_papers: 99, classified: 1, no_full_text: 13, pending: 85 },
+      reuse_papers: [reusePaper('2022-09-07', false)],
+    };
+    expect(takeaways(dataset, thin)).toEqual([
+      'Earliest reuse by another lab found so far came in 2022, 1 year after release.',
+      'Only 1 of 99 citing papers classified so far: too few to say how the data is used.',
+    ]);
+  });
+  it('needs at least ten classified papers and at least half of them', () => {
+    const coverage = (classified: number, citing: number) => ({
+      ...covered,
+      coverage: { citing_papers: citing, classified, no_full_text: 0, pending: citing - classified },
+    });
+    expect(enoughClassified(coverage(9, 10))).toBe(false);
+    expect(enoughClassified(coverage(10, 20))).toBe(true);
+    expect(enoughClassified(coverage(10, 21))).toBe(false);
+    // Every citing paper classified: enough, however few (dandi/000362: 1 of 1).
+    expect(enoughClassified(coverage(1, 1))).toBe(true);
+    expect(enoughClassified(coverage(0, 0))).toBe(false);
+  });
+  it('gives the split for a small dataset whose citing papers are all classified', () => {
+    const small = {
+      ...covered,
+      reuse_count: 1,
+      mention_count: 0,
+      coverage: { citing_papers: 1, classified: 1, no_full_text: 0, pending: 0 },
+      reuse_papers: [reusePaper(null, false)],
+    };
+    expect(takeaways(dataset, small)).toEqual(['Of 1 classified citing paper: 1 reused the data and 0 mentioned it.']);
+  });
+  it('says when every reuse is by the dataset’s own lab', () => {
+    const own = { ...covered, reuse_count: 1, reuse_papers: [reusePaper('2023-09-30', true)] };
+    expect(takeaways(dataset, own)[0]).toBe('The one reuse found so far is by the dataset’s own lab.');
+    const own2 = { ...own, reuse_count: 2, reuse_papers: [reusePaper('2023-09-30', true), reusePaper('2024-01-01', true)] };
+    expect(takeaways(dataset, own2)[0]).toBe('All 2 reuses found so far are by the dataset’s own lab.');
+  });
+  it('says so when another lab reused the data before its public release', () => {
+    const early = { ...covered, reuse_papers: [reusePaper('2019-06-01', false)] };
+    expect(takeaways(dataset, early)[0]).toBe(
+      "First reuse by another lab came in 2019, before the dataset's public release in 2021.",
+    );
+    const same = { ...covered, reuse_papers: [reusePaper('2021-08-01', false)] };
+    expect(takeaways(dataset, same)[0]).toBe('First reuse by another lab came in 2021, the year of release.');
+  });
+  it('says earliest dated when a reuse by another lab has no date', () => {
+    // Fully classified, two independent reuses: one from 2023, one undated (it could be older).
+    const mixed = { ...covered, reuse_count: 2, reuse_papers: [reusePaper('2023-05-01', false), reusePaper(null, false)] };
+    expect(takeaways(dataset, mixed)[0]).toBe('Earliest dated reuse by another lab came in 2023, 2 years after release.');
+    // An undated same-lab reuse does not qualify it.
+    const sameLabUndated = { ...covered, reuse_papers: [reusePaper('2023-05-01', false), reusePaper(null, true)] };
+    expect(takeaways(dataset, sameLabUndated)[0]).toBe('First reuse by another lab came in 2023, 2 years after release.');
+  });
+  it('leaves out first reuse when the only reuse has no date', () => {
+    const undated = { ...covered, reuse_count: 1, reuse_papers: [reusePaper(null, false)] };
+    expect(takeaways(dataset, undated)).toEqual(['Of 14 classified citing papers: 1 reused the data, 11 mentioned it and 2 did neither.']);
   });
   it('says so when nothing has been reused', () => {
     const none = { ...metrics, reuse_count: 0, independent_reuse_count: 0, same_lab_reuse_count: 0, last_reuse: null, per_year: [] };
-    expect(takeaways(dataset, none)).toEqual(['No reuse found yet among 14 classified citing papers.']);
+    expect(takeaways(dataset, none)).toEqual(['Of 14 classified citing papers: 0 reused the data, 11 mentioned it and 3 did neither.']);
   });
-  it('is empty without metrics', () => {
+  it('is empty without metrics or before anything is classified', () => {
     expect(takeaways(dataset, null)).toEqual([]);
+    expect(takeaways(dataset, { ...metrics, coverage: { ...metrics.coverage, classified: 0 } })).toEqual([]);
   });
 });
 
 describe('caveats', () => {
+  it('agrees the undated-papers note with its count', () => {
+    const one = { ...metrics, undated: { reuse: 1, mentions: 0 } };
+    expect(caveats(dataset, one, true, 20)).toContain('1 labelled paper has no publication date and is not in the per-year chart.');
+    const two = { ...metrics, undated: { reuse: 1, mentions: 1 } };
+    expect(caveats(dataset, two, true, 20)).toContain('2 labelled papers have no publication date and are not in the per-year chart.');
+  });
   it('names the coverage gap and the fixed notes', () => {
     const notes = caveats(dataset, metrics, true, 20);
     expect(notes[0]).toBe('Impact counts are lower bounds: of 20 citing papers, 6 had no full text to classify.');
