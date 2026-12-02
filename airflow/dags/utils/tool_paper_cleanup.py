@@ -13,8 +13,10 @@ mapping run resolves it again (and tries a title search for its real paper).
 
     cd /opt/airflow/dags && python -m utils.tool_paper_cleanup          # list only
     cd /opt/airflow/dags && python -m utils.tool_paper_cleanup --apply  # move
+    cd /opt/airflow/dags && python -m utils.tool_paper_cleanup --remap-json  # datasets to re-map
 
-Re-running after --apply finds nothing and changes nothing.
+Re-running after --apply finds nothing and changes nothing. On staging,
+deploy/gcp/staging/tool-paper-cleanup.sh runs all of it and triggers the re-map.
 """
 
 import argparse
@@ -144,12 +146,47 @@ def move_tool_papers(cursor, rows: List[Row]) -> Dict[str, int]:
     return moved
 
 
+def datasets_to_remap(cursor) -> Dict[str, List[str]]:
+    """
+    Per archive prefix, the datasets waiting for a re-map: a tool paper mapped
+    and `papers` still NULL (no primary paper, not yet tried again). A mapping
+    run sets `papers` to the primary count, or 0 when it finds none, so a
+    dataset drops off this list once it has been re-mapped.
+    """
+    out: Dict[str, List[str]] = {}
+    for prefix, id_col in ARCHIVES:
+        map_table = tool_tables(prefix)[0]
+        dataset_table = f"{prefix}_dataset"
+        if not (_existing(cursor, map_table) and _existing(cursor, dataset_table)):
+            continue
+        if "papers" not in _columns(cursor, dataset_table):
+            continue
+        cursor.execute(
+            f"SELECT DISTINCT d.dataset_id FROM {dataset_table} d "
+            f"JOIN {map_table} t ON t.{id_col} = d.dataset_id "
+            f"WHERE d.papers IS NULL ORDER BY d.dataset_id;"
+        )
+        ids = [str(r[0]) for r in cursor.fetchall()]
+        if ids:
+            out[prefix] = ids
+    return out
+
+
 def main(argv: Optional[List[str]] = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--apply", action="store_true", help="move what is found (default: list only)")
+    parser.add_argument("--remap-json", action="store_true",
+                        help="print only the datasets waiting for a re-map, as JSON {archive: [ids]}")
     args = parser.parse_args(argv)
 
     from utils.database import get_db_connection
+
+    if args.remap_json:
+        import json
+
+        with get_db_connection() as conn:
+            print(json.dumps(datasets_to_remap(conn.cursor())))
+        return
 
     with get_db_connection() as conn:
         cursor = conn.cursor()
