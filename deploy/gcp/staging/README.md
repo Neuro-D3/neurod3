@@ -206,7 +206,8 @@ classification of ours is never replaced; imported rows have
 
 The result line counts files: `imported` (rows written in `rows`), `kept_ours`,
 `no_edge` (no citation link yet), `other_prompt_or_model` (left for our DAG to
-classify), and junk or unreadable files. To re-run later:
+classify), `direct_not_primary` (a direct-mode judgement of a paper we only have
+as citing the dataset; not put on that citing link), and junk or unreadable files. To re-run later:
 `sudo rm /var/lib/neuro-d3/import-classifications/ben-classification-cache.log`
 on the VM, then the command again.
 

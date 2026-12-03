@@ -15,10 +15,18 @@ an entry is attached to the citation links (edges) we already have:
   in dandi_paper_citations, or in dandi_tool_paper_citations when the cited
   paper is a tool / specification paper
 - direct: the (primary paper, primary paper) pair, when the entry's DOI is one
-  of that dandiset's primary papers
+  of that dandiset's primary papers (dandi_paper_citations only: like the
+  classification DAG, a tool paper is never the dataset's own paper)
 
 An entry with no such edge is counted as no_edge and left out; a later run,
 after paper mapping has found more edges, attaches it then.
+
+A direct entry for a paper we only have as citing the dandiset is counted as
+direct_not_primary and left out. Direct mode asks another question (does this
+paper, which names the dataset, reuse it or is it the dataset's own paper?)
+than the citing classification of that edge, and PRIMARY is not a citing
+label; the citing-mode entry for the same paper, when Ben's cache has one, is
+imported instead, and the DAG classifies the rest in citing mode.
 
 Ours is never replaced when it is a current judgement (status classified,
 same prompt version and model as our classifier now). Everything the
@@ -50,7 +58,7 @@ from utils.classify_fulltext_reuse import DEFAULT_MODEL, LABELS_FOR_MODE, MODE_C
 # (an entry can fill several edges, one per primary paper) are counted apart.
 OUTCOMES = (
     "imported", "kept_ours", "no_edge", "other_prompt_or_model",
-    "macos_junk", "unreadable", "error_entry",
+    "direct_not_primary", "macos_junk", "unreadable", "error_entry",
 )
 CACHE_DIRS = (".fulltext_classification_cache", ".fulltext_direct_cache")
 
@@ -86,12 +94,15 @@ def _load_edges(cursor) -> Tuple[Dict, Dict]:
     """
     citing: Dict[Tuple[str, str], List[Edge]] = defaultdict(list)
     direct: Dict[Tuple[str, str], List[Edge]] = defaultdict(list)
+    primary_cls_table = TABLES[0][1]
     for cit_table, cls_table in TABLES:
         if not (_table_exists(cursor, cit_table) and _table_exists(cursor, cls_table)):
             continue
         cursor.execute(f"SELECT {ID_COL}, primary_paper_doi, citing_paper_doi FROM {cit_table};")
         for ds, primary, cited_by in cursor.fetchall():
             citing[(ds, cited_by.lower())].append((cls_table, primary, cited_by))
+            if cls_table != primary_cls_table:
+                continue  # no direct (primary) pairs for tool papers, as in the DAG
             pair = (cls_table, primary, primary)
             if pair not in direct[(ds, primary.lower())]:
                 direct[(ds, primary.lower())].append(pair)
@@ -256,7 +267,8 @@ def import_classifications(
             edges = (citing_edges if entry["mode"] == MODE_CITING else direct_edges).get((ds, entry["_doi"]), [])
             todo = [e for e in edges if not current.get((e[0], ds, e[1], e[2]), False)]
             if not edges:
-                outcome = "no_edge"
+                cites = entry["mode"] == MODE_DIRECT and (ds, entry["_doi"]) in citing_edges
+                outcome = "direct_not_primary" if cites else "no_edge"
             elif not todo:
                 outcome = "kept_ours"
             else:

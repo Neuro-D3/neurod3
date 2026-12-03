@@ -73,10 +73,20 @@ say "3/3 Starting the import in the background"
 nohup bash "$COMPOSE" exec -T "$SERVICE" bash -c \
   "cd /opt/airflow/dags && python -W ignore -m utils.import_classifications '$IMPORT_DIR' --apply --name '$IMPORT_NAME' --label 'Ben classifications on staging'" \
   </dev/null >"$LOG" 2>&1 &
+pid=$!
 sleep 5
-if grep -q '^ERROR' "$LOG"; then
-  cat "$LOG" >&2
-  fail "the import stopped at once (log above)"
+# Still running is the usual case. If it has exited already, its exit status
+# says how: a traceback or a docker error exits nonzero without an ERROR line.
+if ! kill -0 "$pid" 2>/dev/null; then
+  status=0
+  wait "$pid" || status=$?
+  if [[ "$status" -ne 0 ]]; then
+    cat "$LOG" >&2
+    fail "the import stopped at once with exit status $status (log above)"
+  fi
+  say "Import finished already"
+  grep -E '^(Iterated through|result:)' "$LOG" | tail -n 2
+  exit 0
 fi
 echo "Started. It prints a line every 5%; run this same command again to see the latest."
 echo "Log on the VM: $LOG"

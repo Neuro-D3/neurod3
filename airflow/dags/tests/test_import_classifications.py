@@ -120,6 +120,10 @@ def ben(tmp_path):
         citing / "othermodel.json": _entry("10.9/new", model="deepseek/x"),
         citing / "errored.json": _entry("10.9/new", error="timeout", classification="ERROR"),
         direct / "primary.json": _entry("10.1038/primary.a", mode="direct", classification="PRIMARY"),
+        # A tool paper is not the dataset's own paper: no direct pair, even with a tool edge.
+        direct / "toolself.json": _entry(TOOL, mode="direct", classification="PRIMARY"),
+        # A citing paper judged in direct mode: not put onto its citing edge.
+        direct / "namer.json": _entry("10.9/new", mode="direct", classification="REUSE"),
     }
     for path, e in entries.items():
         path.write_text(json.dumps(e), encoding="utf-8")
@@ -136,8 +140,8 @@ def _rows(conn, table="dandi_paper_citation_classifications"):
 
 
 EXPECTED = {
-    "imported": 5, "kept_ours": 1, "no_edge": 1, "other_prompt_or_model": 2,
-    "macos_junk": 1, "unreadable": 1, "error_entry": 1,
+    "imported": 5, "kept_ours": 1, "no_edge": 2, "other_prompt_or_model": 2,
+    "direct_not_primary": 1, "macos_junk": 1, "unreadable": 1, "error_entry": 1,
     "rows": 6,  # new x2 primaries, failed, stale, tool, direct
 }
 
@@ -166,8 +170,10 @@ def test_imports_onto_our_edges_and_keeps_current_judgements(db, ben):
     assert rows[(PRIMARY_A, "10.9/stale")][0] == "REUSE"
     assert rows[(PRIMARY_A, PRIMARY_A)][:2] == ("PRIMARY", "classified")  # direct, our DOI casing
     assert (PRIMARY_A, "10.9/unknown") not in rows
+    assert rows[(PRIMARY_A, "10.9/new")][5] == "citing"                   # not the direct entry
     tool = _rows(db, "dandi_tool_paper_citation_classifications")
     assert tool[(TOOL, "10.9/tooluser")][0] == "MENTION"
+    assert (TOOL, TOOL) not in tool
 
 
 def test_rerun_finds_nothing_to_do(db, ben):
@@ -206,4 +212,4 @@ def test_progress_is_a_percentage_of_the_files(db, ben):
         "Iterated through 50% of Ben's classifications",
         "Iterated through 100% of Ben's classifications",
     ]
-    assert lines[-1].endswith("5 to import (6 rows), 1 kept ours, 1 with no edge yet")
+    assert lines[-1].endswith("5 to import (6 rows), 1 kept ours, 2 with no edge yet")
