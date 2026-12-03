@@ -180,6 +180,43 @@ Locally, the same import into `airflow/output/paper_text_fetcher`:
 docker run --rm -v "$env:USERPROFILE\Downloads\paper_cache\.paper_cache:/import:ro" -v "${PWD}\airflow\output\paper_text_fetcher:/opt/airflow/output/paper_text_fetcher" -v "${PWD}\airflow\dags:/opt/airflow/dags:ro" -w /opt/airflow/dags --entrypoint python d3-airflow-scheduler -m utils.import_paper_cache /import --apply
 ```
 
+### Importing classifications from another run (Dec 2026)
+Ben's run also left LLM classifications of DANDI papers: about 25k for papers
+citing a dataset (`.fulltext_classification_cache`) and 441 for papers that
+name the dataset directly (`.fulltext_direct_cache`), made with the same model
+and prompt version as ours. `airflow/dags/utils/import_classifications.py`
+puts each one on the citation links we already have for that dataset and paper
+(tool-paper links go to the tool tables). His files don't say which primary
+paper a citing paper cites, so a classification with no link yet is left out
+until paper mapping finds one; re-run the import after mapping runs. A current
+classification of ours is never replaced; imported rows have
+`run_id = 'import:ben-classification-cache'`. The caches are never committed.
+
+1. Upload the cache folder into the bucket, from your machine (about 120 MB; skips macOS `._` files):
+
+   ```powershell
+   gcloud storage rsync "C:\Users\rosen\Downloads\classification_caches" gs://neuro-d3-staging-paper-mapping/_imports/ben-classification-cache --recursive --exclude="(^|/)\._"
+   ```
+
+2. Start the import on the VM. Run the same command again to see its progress and, once finished, its result:
+
+   ```powershell
+   gcloud compute ssh neuro-d3-airflow --zone us-west1-a --tunnel-through-iap --command "sudo bash /opt/neuro-d3/deploy/gcp/staging/import-classifications.sh"
+   ```
+
+The result line counts files: `imported` (rows written in `rows`), `kept_ours`,
+`no_edge` (no citation link yet), `other_prompt_or_model` (left for our DAG to
+classify), `direct_not_primary` (a direct-mode judgement of a paper we only have
+as citing the dataset; not put on that citing link), and junk or unreadable files. To re-run later:
+`sudo rm /var/lib/neuro-d3/import-classifications/ben-classification-cache.log`
+on the VM, then the command again.
+
+Locally, against the local database:
+
+```powershell
+docker run --rm --network d3_default -v "$env:USERPROFILE\Downloads\classification_caches:/import:ro" -v "${PWD}\airflow\dags:/opt/airflow/dags:ro" -w /opt/airflow/dags --entrypoint python d3-airflow-scheduler -m utils.import_classifications /import --apply
+```
+
 ## Monitoring and alerts
 
 Defined in `monitoring.tf`. Alerts go by email to `var.alert_emails`
