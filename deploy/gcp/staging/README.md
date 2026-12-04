@@ -217,6 +217,40 @@ Locally, against the local database:
 docker run --rm --network d3_default -v "$env:USERPROFILE\Downloads\classification_caches:/import:ro" -v "${PWD}\airflow\dags:/opt/airflow/dags:ro" -w /opt/airflow/dags --entrypoint python d3-airflow-scheduler -m utils.import_classifications /import --apply
 ```
 
+### DANDI primary papers: fix, cleanup and targeted mapping (Dec 2026)
+
+`dandi-primary-fix.sh` brings staging in line with the DANDI resolver
+(`airflow/dags/utils/paper_resolution.py`): it deletes the rows of papers that
+are not a dandiset's own (two background reviews and another dataset's paper on
+000336 and 000871, about 917 citation links), then triggers
+`dandi_paper_mapping` for only the dandisets missing a paper we now know of:
+bioRxiv / `Describes` links the resolver used to drop, and the reviewer-confirmed
+papers from find_reuse (`utils/confirmed_primary_papers.py`,
+[docs/FIND_REUSE_PRIMARY_PAPERS.md](../../../docs/FIND_REUSE_PRIMARY_PAPERS.md)).
+
+```powershell
+gcloud compute ssh neuro-d3-airflow --zone us-west1-a --tunnel-through-iap --command "sudo bash /opt/neuro-d3/deploy/gcp/staging/dandi-primary-fix.sh"
+```
+
+Run it once to clean up and start the mapping run, and again when that run has
+finished: it then records the totals and prints the command that attaches
+Ben's classifications to the new citation links (the classification import
+above, re-run).
+
+### Pipeline totals (snapshots)
+
+`pipeline-snapshot.sh` prints the totals per archive (datasets with a primary
+paper, primary papers, citation links, classified pairs) and, given a label,
+stores them in the `pipeline_snapshots` table so a change can be reported as
+before / after. The staging scripts above store their own before and after.
+
+```powershell
+gcloud compute ssh neuro-d3-airflow --zone us-west1-a --tunnel-through-iap --command "sudo bash /opt/neuro-d3/deploy/gcp/staging/pipeline-snapshot.sh"
+```
+
+Add a label to store (`... pipeline-snapshot.sh after-something`), or `--json`
+for every stored snapshot.
+
 ## Monitoring and alerts
 
 Defined in `monitoring.tf`. Alerts go by email to `var.alert_emails`

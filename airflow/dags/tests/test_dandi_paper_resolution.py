@@ -72,3 +72,29 @@ def test_secondary_relations_still_need_the_flag(monkeypatch):
     assert _resolve(monkeypatch, "000999", [
         {"identifier": "doi:10.1/cited", "relation": "dcite:IsCitedBy", "resourceType": "dcite:JournalArticle"},
     ]) == []
+
+
+def test_reviewer_confirmed_papers_are_added_for_their_dandiset(monkeypatch):
+    # 000020 names no paper in its metadata; find_reuse's reviewer confirmed one.
+    assert _resolve(monkeypatch, "000020", []) == [("10.1016/j.cell.2020.09.057", "confirmed")]
+    monkeypatch.setitem(R.CONFIRMED_PRIMARY_PAPERS, "000999", {"10.1/Confirmed": "", "10.1/linked": ""})
+    papers = _resolve(monkeypatch, "000999", [
+        {"identifier": "doi:10.1/LINKED", "relation": "dcite:IsDescribedBy", "resourceType": "dcite:JournalArticle"},
+    ])
+    # A paper DANDI already links keeps that source; the other is added.
+    assert papers == [("10.1/LINKED", "dcite:IsDescribedBy"), ("10.1/Confirmed", "confirmed")]
+    assert _resolve(monkeypatch, "000998", []) == []
+
+
+def test_an_excluded_paper_is_not_added_even_when_confirmed(monkeypatch):
+    monkeypatch.setitem(R.CONFIRMED_PRIMARY_PAPERS, "000336", {"10.1016/J.TINS.2012.11.006": ""})
+    assert _resolve(monkeypatch, "000336", []) == []
+
+
+def test_confirmed_list_is_well_formed():
+    from utils.confirmed_primary_papers import CONFIRMED_PRIMARY_PAPERS
+    assert len(CONFIRMED_PRIMARY_PAPERS) == 86
+    assert sum(len(v) for v in CONFIRMED_PRIMARY_PAPERS.values()) == 89
+    for ds, papers in CONFIRMED_PRIMARY_PAPERS.items():
+        assert ds.isdigit() and len(ds) == 6
+        assert all(doi.startswith("10.") and isinstance(note, str) for doi, note in papers.items())

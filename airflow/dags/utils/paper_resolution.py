@@ -17,6 +17,11 @@ from typing import Any, Dict, List, Optional, Set
 
 import requests
 
+from utils.confirmed_primary_papers import (
+    CONFIRMED_PRIMARY_PAPERS,
+    RELATION as CONFIRMED_RELATION,
+    SOURCE as CONFIRMED_SOURCE,
+)
 from utils.tool_papers import mark_tool_papers
 from utils.find_reuse_core import (
     Telemetry,
@@ -178,6 +183,9 @@ def resolve_papers_for_dandiset(
     Sources:
     - DANDI version metadata `relatedResource`
     - DANDI version metadata `description` (and fallback to DB description passed in)
+    - papers a reviewer confirmed for the dandiset (utils/confirmed_primary_papers.py)
+
+    EXCLUDED_PRIMARY_PAPERS are left out whatever the source.
     """
     telemetry = Telemetry()
     session = requests.Session()
@@ -282,6 +290,25 @@ def resolve_papers_for_dandiset(
             }
         )
 
+    # 3) papers a reviewer confirmed for this dandiset (utils/confirmed_primary_papers.py)
+    for doi in CONFIRMED_PRIMARY_PAPERS.get(dandiset_id, {}):
+        doi = normalize_doi(doi)
+        if not doi or doi.lower() in seen:
+            continue
+        seen.add(doi.lower())
+        papers.append(
+            {
+                "doi": doi,
+                "relation_type": CONFIRMED_RELATION,
+                "source": CONFIRMED_SOURCE,
+                "resource_type": None,
+                "name": None,
+                "url": f"https://doi.org/{doi}",
+                "title": None,
+                "openalex_id": None,
+            }
+        )
+
     if not papers:
         return PaperResolutionResult(
             papers=[],
@@ -290,7 +317,7 @@ def resolve_papers_for_dandiset(
             error=None,
         )
 
-    # 3) Resolve paper titles/ids
+    # 4) Resolve paper titles/ids
     for p in papers:
         doi = p.get("doi")
         if not doi:
