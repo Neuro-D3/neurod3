@@ -38,7 +38,8 @@ def db():
     cur.execute("""
         CREATE TABLE dandi_dataset (dataset_id TEXT PRIMARY KEY, title TEXT, description TEXT, papers INT,
                                     asset_count INT);
-        CREATE TABLE dandi_paper_map (id SERIAL PRIMARY KEY, dandi_id TEXT, paper_doi TEXT, doi_source TEXT);
+        CREATE TABLE dandi_paper_map (id SERIAL PRIMARY KEY, dandi_id TEXT, paper_doi TEXT, doi_source TEXT,
+                                      citations_status TEXT, citations_checked_at TIMESTAMPTZ);
         CREATE TABLE dandi_tool_paper_map (id SERIAL PRIMARY KEY, dandi_id TEXT, paper_doi TEXT);
         CREATE TABLE dandi_paper_citations (id SERIAL PRIMARY KEY, dandi_id TEXT, primary_paper_doi TEXT,
                                             citing_paper_doi TEXT);
@@ -111,10 +112,32 @@ def test_remap_lists_held_dandisets_missing_an_expected_paper(db):
     assert F.datasets_to_remap(cur) == ["000020", "000023"]
     F.delete_excluded_rows(cur)
     assert F.datasets_to_remap(cur) == ["000020", "000023", "000336"]     # reset by the cleanup
-    cur.execute("INSERT INTO dandi_paper_map (dandi_id, paper_doi) VALUES ('000020', '10.1016/J.Cell.2020.09.057');")
     cur.execute("INSERT INTO dandi_tool_paper_map (dandi_id, paper_doi) VALUES ('000023', '10.1101/2020.03.31.018820');")
     cur.execute("UPDATE dandi_dataset SET papers = 0 WHERE dataset_id = '000336';")
+    assert F.datasets_to_remap(cur) == ["000020"]
+
+    # The paper is stored, but its citing papers are not there yet: still waiting.
+    cur.execute("INSERT INTO dandi_paper_map (dandi_id, paper_doi) VALUES ('000020', '10.1016/J.Cell.2020.09.057');")
+    assert F.datasets_to_remap(cur) == ["000020"]                         # fetch never attempted
+    cur.execute("UPDATE dandi_paper_map SET citations_status = 'failed', citations_checked_at = NOW() "
+                "WHERE dandi_id = '000020';")
+    assert F.datasets_to_remap(cur) == ["000020"]                         # fetch failed
+    for status in ("complete", "truncated", None):                        # None: nothing to ask OpenAlex about
+        cur.execute("UPDATE dandi_paper_map SET citations_status = %s WHERE dandi_id = '000020';", (status,))
+        assert F.datasets_to_remap(cur) == []
+    # A row from before the status columns: no status, no check time, but its links are stored.
+    cur.execute("UPDATE dandi_paper_map SET citations_checked_at = NULL WHERE dandi_id = '000020';")
+    assert F.datasets_to_remap(cur) == ["000020"]
+    cur.execute("INSERT INTO dandi_paper_citations (dandi_id, primary_paper_doi, citing_paper_doi) "
+                "VALUES ('000020', '10.1016/J.Cell.2020.09.057', '10.9/z');")
     assert F.datasets_to_remap(cur) == []
+
+
+def test_remap_without_citation_columns_goes_by_stored_papers(db):
+    cur = db.cursor()
+    cur.execute("ALTER TABLE dandi_paper_map DROP COLUMN citations_status, DROP COLUMN citations_checked_at;")
+    cur.execute("INSERT INTO dandi_paper_map (dandi_id, paper_doi) VALUES ('000020', '10.1016/j.cell.2020.09.057');")
+    assert F.datasets_to_remap(cur) == ["000023"]
 
 
 def test_expected_papers_leave_out_excluded_ones():

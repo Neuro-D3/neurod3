@@ -21,7 +21,8 @@ Two things the resolver now does differently from when rows were stored:
     cd /opt/airflow/dags && python -m utils.dandi_primary_fix --remap-json  # dandisets to re-map
 
 Re-running after --apply finds nothing to delete. A dandiset drops off the
-re-map list once a mapping run has stored its papers. On staging,
+re-map list once a mapping run has stored its papers and fetched their citing
+papers (a failed or unattempted fetch keeps it on the list). On staging,
 deploy/gcp/staging/dandi-primary-fix.sh runs all of it.
 """
 
@@ -141,21 +142,39 @@ def expected_papers() -> Dict[str, List[str]]:
 
 def datasets_to_remap(cursor) -> List[str]:
     """
-    Dandisets we hold that lack one of their expected papers, in the primary
-    map and the tool map alike (a tool paper is stored apart on purpose), plus
-    the ones the cleanup reset.
+    Dandisets we hold with an expected paper that is not stored (in the
+    primary map or, for a tool paper, the tool map), or is stored but its
+    citing papers were not fetched: the fetch failed or never ran. Plus the
+    dandisets the cleanup reset.
     """
     if not (_existing(cursor, "dandi_dataset") and _existing(cursor, "dandi_paper_map")):
         return []
     cursor.execute("SELECT dataset_id FROM dandi_dataset;")
     held = {str(r[0]) for r in cursor.fetchall()}
-    stored = set()
-    for table in ("dandi_paper_map", "dandi_tool_paper_map"):
-        if _existing(cursor, table):
-            cursor.execute(f"SELECT dandi_id, lower(paper_doi) FROM {table};")
-            stored |= {(str(ds), doi) for ds, doi in cursor.fetchall()}
+    # (dandiset, doi) -> are its citing papers settled? Tool papers count as
+    # settled: their citation links are kept apart and not needed here.
+    stored: Dict[Tuple[str, str], bool] = {}
+    if _existing(cursor, "dandi_tool_paper_map"):
+        cursor.execute("SELECT dandi_id, lower(paper_doi) FROM dandi_tool_paper_map;")
+        stored.update({(str(ds), doi): True for ds, doi in cursor.fetchall()})
+    cursor.execute("SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' "
+                   "AND table_name = 'dandi_paper_map' AND column_name = 'citations_checked_at';")
+    if cursor.fetchone():
+        # Settled: fetched (complete, or truncated at the cap), or no status
+        # but either checked (nothing to ask OpenAlex about) or with citation
+        # links stored (rows from before the status columns). Unsettled: the
+        # fetch failed, or was never attempted.
+        links = ("EXISTS (SELECT 1 FROM dandi_paper_citations c WHERE c.dandi_id = m.dandi_id "
+                 "AND c.primary_paper_doi = m.paper_doi)" if _existing(cursor, "dandi_paper_citations") else "FALSE")
+        cursor.execute(
+            f"SELECT m.dandi_id, lower(m.paper_doi), "
+            f"coalesce(m.citations_status IN ('complete', 'truncated'), m.citations_checked_at IS NOT NULL OR {links}) "
+            f"FROM dandi_paper_map m;")
+    else:
+        cursor.execute("SELECT dandi_id, lower(paper_doi), TRUE FROM dandi_paper_map;")
+    stored.update({(str(ds), doi): bool(settled) for ds, doi, settled in cursor.fetchall()})
     missing = {ds for ds, dois in expected_papers().items()
-               if ds in held and any((ds, doi) not in stored for doi in dois)}
+               if ds in held and any(not stored.get((ds, doi), False) for doi in dois)}
     # Dandisets the cleanup left without a paper (papers reset to NULL): a
     # mapping run settles them as mapped or no_paper.
     cursor.execute("SELECT dataset_id FROM dandi_dataset WHERE dataset_id = ANY(%s) AND papers IS NULL;",

@@ -16,11 +16,13 @@
 #      paper_reuse_classification), and stop if either has a run queued or
 #      running: it could write the excluded rows back. Stop those runs in the
 #      Airflow UI (staging runs are disposable) or let them finish, then run
-#      this again.
+#      this again. Also stop if a classification import is running
+#      (import-classifications.sh); its lock is held until the delete is done.
 #   5. Delete the excluded rows (mapping, citation links, classifications of
 #      exactly those dandiset/paper pairs).
 #   6. Put each DAG's pause state back as it was (also on any failure).
-#   7. Trigger dandi_paper_mapping for exactly the dandisets missing a paper
+#   7. Trigger dandi_paper_mapping for exactly the dandisets missing a paper,
+#      or whose paper is stored but its citing papers were not fetched
 #      (dataset_ids), not the whole archive.
 #   8. When nothing is left to map and no mapping run is in progress: store the
 #      totals as snapshot "after-primary-fix" and print the next command.
@@ -36,6 +38,8 @@ COMPOSE="${COMPOSE:-/opt/neuro-d3/deploy/gcp/staging/airflow-compose.sh}"
 SERVICE="${SERVICE:-airflow-scheduler}"
 MAPPING_DAG=dandi_paper_mapping
 WRITERS=("$MAPPING_DAG" paper_reuse_classification)
+# Lock files of import-classifications.sh: held while an import runs.
+IMPORT_LOCK_DIR="${IMPORT_LOCK_DIR:-/var/lib/neuro-d3/import-classifications}"
 
 say()  { printf '\n== %s\n' "$*"; }
 fail() { printf '\nERROR: %s\n' "$*" >&2; exit 1; }
@@ -79,7 +83,32 @@ restore_pauses() {
   done
   PAUSED_BY_US=()
 }
-trap restore_pauses EXIT
+
+# A running classification import read the citation links when it started and
+# would write classifications for the excluded pairs back after the delete.
+# Take each import's lock (import-classifications.sh holds it while it runs)
+# and keep it until the delete has committed; fail if one is held.
+IMPORT_LOCK_FDS=()
+lock_imports() {
+  local lock fd
+  shopt -s nullglob
+  for lock in "$IMPORT_LOCK_DIR"/*.lock; do
+    exec {fd}>>"$lock"
+    if ! flock -n "$fd"; then
+      exec {fd}>&-
+      shopt -u nullglob
+      return 1
+    fi
+    IMPORT_LOCK_FDS+=("$fd")
+  done
+  shopt -u nullglob
+}
+unlock_imports() {
+  local fd
+  for fd in "${IMPORT_LOCK_FDS[@]}"; do exec {fd}>&-; done
+  IMPORT_LOCK_FDS=()
+}
+trap 'unlock_imports; restore_pauses' EXIT
 
 say "1/8 Checking the deployed code"
 in_airflow "python -W ignore -m utils.dandi_primary_fix --help | grep -q -- --remap-json && python -W ignore -m utils.pipeline_snapshot --help | grep -q -- --once" \
@@ -114,9 +143,12 @@ if ! grep -q '^nothing to delete$' <<< "$listing"; then
     fail "runs still queued or running: ${busy[*]}. They may write the excluded rows back. Stop them in the Airflow UI (Browse -> DAG Runs -> mark failed) or let them finish, then run this script again. Nothing was deleted."
   fi
   echo "no runs in progress"
+  lock_imports || fail "a classification import (import-classifications.sh) is running. It would write classifications for the excluded rows back. Wait for it to finish (run that script again to see its progress), then run this script again. Nothing was deleted."
+  echo "no classification import in progress"
 
   say "5/8 Deleting the excluded rows"
   in_airflow "python -W ignore -m utils.dandi_primary_fix --apply" || fail "delete failed; nothing was committed"
+  unlock_imports
 
   say "6/8 Restoring pause states"
   restore_pauses
@@ -147,7 +179,7 @@ elif [[ "$count" != "0" ]]; then
     echo "WARNING: $MAPPING_DAG is paused, so this run stays queued until you unpause it in the Airflow UI."
   fi
   echo "Run this script again once the run has finished, to record the totals after."
-  echo "A dandiset whose paper the run could not store is triggered again then; if the"
+  echo "A dandiset whose paper or citing papers the run could not store is triggered again then; if the"
   echo "same ones keep coming back, look at that run's log for them, and finish with"
   echo "FINISH=1 in front of the script (sudo FINISH=1 bash ...) to record the totals anyway."
   exit 0
