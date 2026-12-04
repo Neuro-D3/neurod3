@@ -17,6 +17,11 @@ from typing import Any, Dict, List, Optional, Set
 
 import requests
 
+from utils.confirmed_primary_papers import (
+    CONFIRMED_PRIMARY_PAPERS,
+    RELATION as CONFIRMED_RELATION,
+    SOURCE as CONFIRMED_SOURCE,
+)
 from utils.tool_papers import mark_tool_papers
 from utils.find_reuse_core import (
     Telemetry,
@@ -35,15 +40,33 @@ logger = logging.getLogger(__name__)
 DANDI_API_URL = "https://api.dandiarchive.org/api"
 
 
-# DataCite relation types seen in DANDI metadata
+# DataCite relation types seen in DANDI metadata. "Describes" points the wrong
+# way in DataCite terms, but DANDI submitters use it for their own paper (e.g.
+# 000115, 000165); it only counts when the resource is a paper, as in the SPARC
+# resolver and find_reuse.
 PRIMARY_PAPER_RELATIONS = {
     "dcite:IsDescribedBy",
     "dcite:IsPublishedIn",
     "dcite:IsSupplementTo",
+    "dcite:Describes",
+}
+
+# Papers a dandiset links that are not its own paper. Every citation of a
+# primary paper is read as a candidate reuse of the dataset, so a background
+# review linked as a primary paper pulls in hundreds of unrelated papers.
+# dandiset -> {doi: reason}.
+EXCLUDED_PRIMARY_PAPERS: Dict[str, Dict[str, str]] = {
+    "000336": {
+        "10.1016/j.tins.2012.11.006": "background review (Larkum 2013), linked as Describes",
+        "10.1016/j.neuron.2018.10.003": "background review (Keller & Mrsic-Flogel 2018), linked as Describes",
+        "10.1038/s41597-023-02214-y": "data paper of OpenScope Credit Assignment (000037), linked as Describes",
+    },
+    "000871": {
+        "10.1038/s41597-023-02214-y": "data paper of OpenScope Credit Assignment (000037), linked as Describes",
+    },
 }
 
 SECONDARY_PAPER_RELATIONS = {
-    "dcite:Describes",
     "dcite:IsCitedBy",
     "dcite:IsReferencedBy",
     "dcite:Cites",
@@ -101,10 +124,15 @@ def _extract_doi_from_resource(resource: Dict[str, Any]) -> Optional[str]:
         if "doi.org/" in url:
             return normalize_doi(url.split("doi.org/")[-1])
         if "biorxiv.org/content/" in url or "medrxiv.org/content/" in url:
-            m = re.search(r"(10\\.[0-9]{4,}/[^\\s/v]+)", url)
+            # .../content/10.1101/2021.03.09.434621v2(.full)(.pdf): the DOI ends
+            # before the version suffix or a .full / .pdf page name.
+            m = _PREPRINT_URL_DOI.search(url)
             if m:
                 return normalize_doi(m.group(1))
     return None
+
+
+_PREPRINT_URL_DOI = re.compile(r"(10\.[0-9]{4,}/[0-9][0-9.]*[0-9])")
 
 
 def _get_dandiset_version_metadata(
@@ -155,6 +183,9 @@ def resolve_papers_for_dandiset(
     Sources:
     - DANDI version metadata `relatedResource`
     - DANDI version metadata `description` (and fallback to DB description passed in)
+    - papers a reviewer confirmed for the dandiset (utils/confirmed_primary_papers.py)
+
+    EXCLUDED_PRIMARY_PAPERS are left out whatever the source.
     """
     telemetry = Telemetry()
     session = requests.Session()
@@ -202,7 +233,8 @@ def resolve_papers_for_dandiset(
             error=None,
         )
 
-    seen: Set[str] = set()
+    # Excluded DOIs count as seen, so neither source adds them.
+    seen: Set[str] = {d.lower() for d in EXCLUDED_PRIMARY_PAPERS.get(dandiset_id, {})}
     papers: List[Dict[str, Any]] = []
 
     # 1) relatedResource entries
@@ -217,9 +249,9 @@ def resolve_papers_for_dandiset(
             if not _is_paper_resource(r):
                 continue
             doi = _extract_doi_from_resource(r)
-            if not doi or doi in seen:
+            if not doi or doi.lower() in seen:
                 continue
-            seen.add(doi)
+            seen.add(doi.lower())
             papers.append(
                 {
                     "doi": doi,
@@ -242,14 +274,33 @@ def resolve_papers_for_dandiset(
         desc_text = dandiset_description
 
     for doi in extract_dois_from_text(desc_text):
-        if doi in seen:
+        if doi.lower() in seen:
             continue
-        seen.add(doi)
+        seen.add(doi.lower())
         papers.append(
             {
                 "doi": doi,
                 "relation_type": "description",
                 "source": "description",
+                "resource_type": None,
+                "name": None,
+                "url": f"https://doi.org/{doi}",
+                "title": None,
+                "openalex_id": None,
+            }
+        )
+
+    # 3) papers a reviewer confirmed for this dandiset (utils/confirmed_primary_papers.py)
+    for doi in CONFIRMED_PRIMARY_PAPERS.get(dandiset_id, {}):
+        doi = normalize_doi(doi)
+        if not doi or doi.lower() in seen:
+            continue
+        seen.add(doi.lower())
+        papers.append(
+            {
+                "doi": doi,
+                "relation_type": CONFIRMED_RELATION,
+                "source": CONFIRMED_SOURCE,
                 "resource_type": None,
                 "name": None,
                 "url": f"https://doi.org/{doi}",
@@ -266,7 +317,7 @@ def resolve_papers_for_dandiset(
             error=None,
         )
 
-    # 3) Resolve paper titles/ids
+    # 4) Resolve paper titles/ids
     for p in papers:
         doi = p.get("doi")
         if not doi:
