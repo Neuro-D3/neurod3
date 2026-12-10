@@ -17,7 +17,6 @@ if [ -z "$PR_NUMBER" ]; then
 fi
 
 PROJECT_PREFIX="pr-${PR_NUMBER}"
-NETWORK_NAME="${PROJECT_PREFIX}-pr-network"
 
 echo "Checking health of PR #${PR_NUMBER} services..."
 
@@ -27,7 +26,8 @@ check_container() {
     local service_name=$2
     
     if docker ps --format '{{.Names}}' | grep -q "^${container_name}$"; then
-        local status=$(docker inspect --format='{{.State.Status}}' "${container_name}" 2>/dev/null || echo "not-found")
+        local status
+        status=$(docker inspect --format='{{.State.Status}}' "${container_name}" 2>/dev/null || echo "not-found")
         if [ "$status" = "running" ]; then
             echo "✓ ${service_name} container is running"
             return 0
@@ -95,7 +95,7 @@ elapsed=0
 ready_count=0
 total_count=4
 
-while [ $elapsed -lt $TIMEOUT ]; do
+while [ "$elapsed" -lt "$TIMEOUT" ]; do
     ready_count=0
     
     # Check Airflow (port 8080) - Airflow 3+ health endpoint is under the REST API
@@ -122,7 +122,7 @@ while [ $elapsed -lt $TIMEOUT ]; do
     fi
     
     # If we have minimum required services, consider it good enough
-    if [ $ready_count -ge $MIN_REQUIRED ]; then
+    if [ "$ready_count" -ge "$MIN_REQUIRED" ]; then
         echo ""
         echo "✓ Minimum required services (${ready_count}/${total_count}) are ready!"
         echo "  (Some services may still be starting up, but deployment can proceed)"
@@ -132,12 +132,12 @@ while [ $elapsed -lt $TIMEOUT ]; do
     if [ $((elapsed % 15)) -eq 0 ] || [ $ready_count -gt 0 ]; then
         echo "  Waiting... (${ready_count}/${total_count} services ready, ${elapsed}s elapsed)"
     fi
-    sleep $INTERVAL
+    sleep "$INTERVAL"
     elapsed=$((elapsed + INTERVAL))
 done
 
 echo ""
-if [ $ready_count -ge $MIN_REQUIRED ]; then
+if [ "$ready_count" -ge "$MIN_REQUIRED" ]; then
     echo "✓ Minimum required services (${ready_count}/${total_count}) are ready!"
     exit 0
 else

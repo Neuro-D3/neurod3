@@ -222,7 +222,7 @@ cat > /opt/pr-preview/scripts/health-check.sh <<'SCRIPT_EOF'
 SCRIPT_EOF
 
 chmod +x /opt/pr-preview/scripts/*.sh
-chown -R $SUDO_USER:$SUDO_USER /opt/pr-preview/scripts
+chown -R "$SUDO_USER:$SUDO_USER" /opt/pr-preview/scripts
 echo "✓ Helper scripts directory created"
 
 # Set up environment variables file
@@ -242,7 +242,7 @@ CADDY_API_URL=http://localhost:2019
 # GitHub repository (for runner configuration)
 GITHUB_REPO=OWNER/REPO
 EOF
-    chown $SUDO_USER:$SUDO_USER /opt/pr-preview/.env
+    chown "$SUDO_USER:$SUDO_USER" /opt/pr-preview/.env
     echo "✓ Environment file created at /opt/pr-preview/.env"
     echo "  Please update the values in this file"
 else
