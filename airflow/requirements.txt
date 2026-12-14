@@ -8,6 +8,14 @@
 # official constraints file or pin a compatible provider version.
 apache-airflow-providers-google
 
+# Login auth (FabAuthManager). 3.0.3 from the base image never rolls back a dead
+# DB connection, so once its connection drops (seen on staging) every login
+# 500s with PendingRollbackError until a restart. 3.3.0 rolls the session back.
+# Not 3.6.x yet: it needs PyJWT>=2.11, which rejects the iss=None that Airflow
+# 3.1.5 puts in its login token (login fails with "Issuer (iss) must be a string").
+apache-airflow-providers-fab==3.3.0
+apache-airflow-providers-common-compat>=1.12.0
+
 
 # DOI -> full text retrieval for paper reuse classification (paper_reuse_classification
 # DAG and the *_paper_mapping DAGs via utils/paper_fulltext.py). Same package the
