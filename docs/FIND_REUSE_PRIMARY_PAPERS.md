@@ -133,6 +133,71 @@ How it is wired in:
 
 Open questions:
 
-- Our own weekly LLM search with a review page (planned) would replace the
-  checked-in list with a table of review calls.
+- Our own weekly search with a review page (below) will replace the
+  checked-in list with a table of review calls (phase 2b).
 - Whether to add a description-DOI check like step 2 to our resolver.
+
+## Our weekly search (`primary_paper_search` DAG)
+
+The same question, asked the other way round: search for real papers first,
+then let the model choose among them, so it cannot invent a DOI. Code:
+`airflow/dags/primary_paper_search.py` (DAG), `utils/primary_paper_search.py`
+(search and choice), `utils/primary_paper_reviews.py` (tables).
+
+For each real dataset whose metadata names no paper (`dataset_status =
+'no_paper'`), Sundays 06:00 UTC, DANDI only by default (`archives` param):
+
+1. **Candidates**, each recorded with how it was found (`found_by`):
+   - `names_dataset_id`: Europe PMC full-text search for the dataset's URL or
+     ID next to the archive's name;
+   - `author_title_search`: OpenAlex search on the dataset title (a quoted paper
+     title in it, if any), once per lead author, limited to 6 years before to 2
+     years after the dataset was created;
+   - `llm_memory`: find_reuse's from-memory prompt. Kept only when the DOI
+     resolves to the title the model gave; otherwise that title is searched,
+     and dropped if not found.
+2. Each candidate is looked up in OpenAlex (title, authors, year, venue,
+   abstract); corrections, errata and peer-review items are dropped.
+3. The model (`openai/gpt-5.6-luna`, reasoning `medium`) sees the dataset and
+   the candidates and returns a verdict per candidate (primary / related /
+   unrelated), its choice (or none), a 1-10 confidence and a reason.
+
+Nothing becomes a primary paper here. Each dataset gets a row in
+`primary_paper_reviews` and its candidates in `primary_paper_candidates`, for a
+person to call primary, not_primary or unsure. A paper called not_primary is
+never proposed again for that dataset. find_reuse's 163 reviews and the
+resolver's `EXCLUDED_PRIMARY_PAPERS` are loaded as calls on the first run.
+
+A dataset is searched again only if it changed in the archive, the last search
+failed, or `PROMPT_VERSION` was bumped; never once confirmed.
+
+### Scored against find_reuse's review (2026-12-14)
+
+`python -m utils.primary_paper_eval` runs the search on the 163 reviewed
+datasets (nothing excluded, nothing written) and compares the choice with the
+reviewer's calls:
+
+| Outcome | Datasets |
+|---|---|
+| Chose a paper the reviewer confirmed | 72 |
+| Chose a different paper where the reviewer confirmed one | 5 |
+| Chose a paper the reviewer rejected | 4 |
+| Chose a paper the reviewer never saw (needs review) | 36 |
+| Chose none where the reviewer confirmed one | 8 |
+| Chose none where the reviewer confirmed none | 38 |
+
+- On the 86 datasets with a confirmed paper, our choice matched it on 72
+  (84%). find_reuse's from-memory picks were confirmed on 38 of 159 (24%).
+- Of the 5 "different paper" cases, 3 picked another version of the confirmed
+  paper (the published version of a confirmed preprint, or a repository copy),
+  1 picked a conference abstract of the same work, and 1 (000978) picked a
+  different paper.
+- The confirmed paper was among our candidates for 78 of the 86.
+- Linkage of the 72 matches (a paper can have several): named the dataset ID
+  50, author + title search 49, model's memory 39.
+- Confidence does not separate right from wrong: almost every choice is 9-10,
+  including the 4 known-wrong ones. Every proposal needs a person.
+- The model's answers can differ between runs on hard cases (000713 chose none
+  in one run and Siegle 2021, the paper for 000021, in another).
+- Cost $0.41 for the 163 datasets (about $0.0025 each); 21 minutes at 8 at a
+  time.

@@ -1,0 +1,407 @@
+"""
+Review tables for the weekly primary-paper search (dags/primary_paper_search.py).
+
+``primary_paper_reviews``: one row per dataset the search has looked at.
+``status`` says where it stands:
+
+    proposed       the model chose a paper; waiting for a person
+    none_chosen    candidates were found but the model called none primary;
+                   waiting for a person (lower priority)
+    no_candidates  nothing was found; nothing to review
+    error          the search or the model failed; retried on the next run
+    confirmed      a person called at least one candidate primary
+    rejected       a person called every candidate not primary
+    unsure         a person could not decide
+
+``primary_paper_candidates``: the papers proposed for a dataset, each with how
+it was found (``found_by``, the linkage) and the evidence for it, the model's
+per-paper verdict, and a person's call (``review_call``: primary /
+not_primary / unsure). Calls are never overwritten by a later search, and a
+paper called not_primary is never proposed again for that dataset.
+
+``primary_paper_search_runs``: one row per DAG run.
+
+find_reuse's review (utils/find_reuse_review_calls.py) and the DANDI
+resolver's exclusion list are loaded as reviewed candidates, so Ben's calls
+count and known-wrong papers are never proposed.
+Nothing here writes a dataset's primary paper; confirmations are applied by the
+DANDI resolver (phase 2b).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from typing import Any, Dict, Iterable, List, Optional, Sequence
+
+from psycopg2.extras import Json
+
+from utils.database import _existing_columns, apply_schema_ddl
+from utils.dataset_status import SOURCE_TABLES, STATUS_NO_PAPER
+from utils.find_reuse_review_calls import (
+    CALL_NOT_PRIMARY,
+    CALL_PRIMARY,
+    CALL_UNSURE,
+    REVIEW_CALLS,
+    REVIEWER as FIND_REUSE_REVIEWER,
+)
+from utils.primary_paper_search import FOUND_BY_EXCLUSION_LIST, FOUND_BY_FIND_REUSE_REVIEW
+
+logger = logging.getLogger(__name__)
+
+REVIEWS_TABLE = "primary_paper_reviews"
+CANDIDATES_TABLE = "primary_paper_candidates"
+RUNS_TABLE = "primary_paper_search_runs"
+
+STATUS_PROPOSED = "proposed"
+STATUS_NONE_CHOSEN = "none_chosen"
+STATUS_NO_CANDIDATES = "no_candidates"
+STATUS_ERROR = "error"
+STATUS_CONFIRMED = "confirmed"
+STATUS_REJECTED = "rejected"
+STATUS_UNSURE = "unsure"
+SEARCH_STATUSES = (STATUS_PROPOSED, STATUS_NONE_CHOSEN, STATUS_NO_CANDIDATES, STATUS_ERROR)
+HUMAN_STATUSES = (STATUS_CONFIRMED, STATUS_REJECTED, STATUS_UNSURE)
+REVIEW_CALLS_ALLOWED = (CALL_PRIMARY, CALL_NOT_PRIMARY, CALL_UNSURE)
+
+DDL = f"""
+CREATE TABLE IF NOT EXISTS {REVIEWS_TABLE} (
+    id SERIAL PRIMARY KEY,
+    source TEXT NOT NULL,
+    dataset_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    choice_doi TEXT,
+    confidence INTEGER,
+    reasoning TEXT,
+    model TEXT,
+    reasoning_effort TEXT,
+    prompt_version INTEGER,
+    cost_usd NUMERIC(12, 6),
+    usage JSONB,
+    memory JSONB,
+    warnings JSONB,
+    error TEXT,
+    error_kind TEXT,
+    dataset_updated_at TIMESTAMP,
+    run_id TEXT,
+    searched_at TIMESTAMPTZ,
+    reviewed_by TEXT,
+    reviewed_at TIMESTAMPTZ,
+    review_note TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (source, dataset_id)
+);
+CREATE INDEX IF NOT EXISTS idx_primary_paper_reviews_status ON {REVIEWS_TABLE} (status);
+
+CREATE TABLE IF NOT EXISTS {CANDIDATES_TABLE} (
+    id SERIAL PRIMARY KEY,
+    source TEXT NOT NULL,
+    dataset_id TEXT NOT NULL,
+    doi TEXT NOT NULL,
+    title TEXT,
+    authors JSONB,
+    year INTEGER,
+    venue TEXT,
+    work_type TEXT,
+    abstract TEXT,
+    found_by TEXT[] NOT NULL DEFAULT '{{}}',
+    evidence JSONB NOT NULL DEFAULT '{{}}'::jsonb,
+    llm_verdict TEXT,
+    llm_note TEXT,
+    is_llm_choice BOOLEAN NOT NULL DEFAULT FALSE,
+    review_call TEXT,
+    reviewed_by TEXT,
+    reviewed_at TIMESTAMPTZ,
+    review_note TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_primary_paper_candidates_doi
+    ON {CANDIDATES_TABLE} (source, dataset_id, lower(doi));
+
+CREATE TABLE IF NOT EXISTS {RUNS_TABLE} (
+    run_id TEXT PRIMARY KEY,
+    started_at TIMESTAMPTZ,
+    finished_at TIMESTAMPTZ,
+    archives TEXT[],
+    model TEXT,
+    prompt_version INTEGER,
+    datasets INTEGER,
+    by_status JSONB,
+    cost_usd NUMERIC(12, 6),
+    telemetry JSONB,
+    failed_batches TEXT[]
+);
+"""
+
+
+def ensure_review_tables(cursor) -> Dict[str, int]:
+    return apply_schema_ddl(cursor, DDL)
+
+
+def _status_from_calls(calls: Iterable[str]) -> str:
+    calls = list(calls)
+    if CALL_PRIMARY in calls:
+        return STATUS_CONFIRMED
+    if calls and all(c == CALL_NOT_PRIMARY for c in calls):
+        return STATUS_REJECTED
+    return STATUS_UNSURE
+
+
+# Papers the DANDI resolver refuses as primary (utils/paper_resolution.py):
+# background reviews and another dataset's data paper that DANDI metadata
+# linked. Loaded as not_primary calls so the search never proposes them.
+EXCLUSION_REVIEWER = "D3 exclusion list (paper_resolution.EXCLUDED_PRIMARY_PAPERS)"
+
+
+def _exclusion_calls() -> Dict[str, Dict[str, tuple]]:
+    from utils.paper_resolution import EXCLUDED_PRIMARY_PAPERS  # heavier import; only needed here
+    return {ds: {doi: (CALL_NOT_PRIMARY, reason) for doi, reason in papers.items()}
+            for ds, papers in EXCLUDED_PRIMARY_PAPERS.items()}
+
+
+def seed_known_calls(cursor, source: str = "DANDI") -> Dict[str, int]:
+    """find_reuse's review and the resolver's exclusion list, loaded as reviewed candidates."""
+    out = {"reviews": 0, "candidates": 0}
+    if source != "DANDI":
+        return out
+    for calls, reviewer, found_by in ((REVIEW_CALLS, FIND_REUSE_REVIEWER, FOUND_BY_FIND_REUSE_REVIEW),
+                                      (_exclusion_calls(), EXCLUSION_REVIEWER, FOUND_BY_EXCLUSION_LIST)):
+        added = _seed_calls(cursor, source, calls, reviewer, found_by)
+        out = {k: out[k] + added[k] for k in out}
+    return out
+
+
+def seed_find_reuse_review(cursor, source: str = "DANDI") -> Dict[str, int]:
+    """Load find_reuse's review calls as reviewed candidates (see _seed_calls)."""
+    return _seed_calls(cursor, source, REVIEW_CALLS, FIND_REUSE_REVIEWER, FOUND_BY_FIND_REUSE_REVIEW)
+
+
+def _seed_calls(cursor, source: str, calls_by_dataset: Dict[str, Dict[str, tuple]], reviewer: str,
+                found_by: str) -> Dict[str, int]:
+    """
+    Load known calls as reviewed candidates. Idempotent. A review row that
+    exists is left alone, and a candidate that already has a call keeps it, so
+    a person's later call is never overwritten; a candidate the search found
+    but nobody has called yet takes the known call.
+    """
+    reviews = candidates = 0
+    for dataset_id, calls in calls_by_dataset.items():
+        status = _status_from_calls(call for call, _note in calls.values())
+        cursor.execute(
+            f"""
+            INSERT INTO {REVIEWS_TABLE} (source, dataset_id, status, reviewed_by, reviewed_at)
+            VALUES (%s, %s, %s, %s, now())
+            ON CONFLICT (source, dataset_id) DO NOTHING
+            """,
+            (source, dataset_id, status, reviewer),
+        )
+        reviews += cursor.rowcount or 0
+        for doi, (call, note) in calls.items():
+            cursor.execute(
+                f"""
+                INSERT INTO {CANDIDATES_TABLE}
+                    (source, dataset_id, doi, found_by, evidence, review_call, reviewed_by, reviewed_at, review_note)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, now(), %s)
+                ON CONFLICT (source, dataset_id, lower(doi)) DO UPDATE SET
+                    review_call = EXCLUDED.review_call, reviewed_by = EXCLUDED.reviewed_by,
+                    reviewed_at = EXCLUDED.reviewed_at, review_note = EXCLUDED.review_note,
+                    found_by = ARRAY(SELECT DISTINCT unnest({CANDIDATES_TABLE}.found_by || EXCLUDED.found_by)),
+                    evidence = {CANDIDATES_TABLE}.evidence || EXCLUDED.evidence, updated_at = now()
+                WHERE {CANDIDATES_TABLE}.review_call IS NULL
+                """,
+                (source, dataset_id, doi, [found_by],
+                 Json({found_by: {"call": call, "reviewer": reviewer}}), call, reviewer,
+                 note or None),
+            )
+            candidates += cursor.rowcount or 0
+    return {"reviews": reviews, "candidates": candidates}
+
+
+def select_datasets(
+    cursor,
+    source: str,
+    *,
+    prompt_version: int,
+    dataset_ids: Sequence[str] = (),
+    rerun_existing: bool = False,
+    limit: Optional[int] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Datasets to search: real datasets whose archive metadata names no paper
+    (dataset_status = 'no_paper'), and
+
+    * never searched, or last searched with another prompt version,
+    * or changed in the archive since the last search,
+    * or whose last search failed,
+
+    never one a person confirmed. ``dataset_ids`` restricts the list (status is
+    still required to be no_paper); ``rerun_existing`` searches again regardless
+    of the rules above, except confirmed ones.
+    """
+    dataset_table, _map, _col = SOURCE_TABLES[source]
+    have = {c.lower() for c in _existing_columns(cursor, dataset_table)}
+
+    def col(name: str, fallback: str = "NULL") -> str:
+        return f"d.{name}" if name in have else f"{fallback}"
+
+    description = (f"COALESCE(NULLIF(d.full_description, ''), d.description)"
+                   if "full_description" in have else col("description"))
+    params: Dict[str, Any] = {"source": source, "no_paper": STATUS_NO_PAPER, "prompt_version": prompt_version,
+                              "confirmed": STATUS_CONFIRMED, "error": STATUS_ERROR}
+    rules = "" if rerun_existing else """
+          AND (r.id IS NULL
+               OR r.prompt_version IS DISTINCT FROM %(prompt_version)s
+               OR r.status = %(error)s
+               OR ({updated} IS NOT NULL AND r.dataset_updated_at IS DISTINCT FROM {updated}))""".format(
+        updated=col("updated_at"))
+    ids = ""
+    if dataset_ids:
+        ids = "AND d.dataset_id = ANY(%(ids)s)"
+        params["ids"] = list(dataset_ids)
+    lim = ""
+    if limit:
+        lim = "LIMIT %(limit)s"
+        params["limit"] = int(limit)
+    cursor.execute(
+        f"""
+        SELECT d.dataset_id, {col("title")} AS title, {description} AS description,
+               {col("contributors")} AS contributors, {col("authors")} AS authors,
+               {col("created_at")} AS created_at, {col("updated_at")} AS updated_at
+        FROM {dataset_table} d
+        LEFT JOIN {REVIEWS_TABLE} r ON r.source = %(source)s AND r.dataset_id = d.dataset_id
+        WHERE d.dataset_status = %(no_paper)s
+          AND (r.status IS NULL OR r.status <> %(confirmed)s)
+          {rules}
+          {ids}
+        ORDER BY r.id IS NOT NULL, d.dataset_id
+        {lim}
+        """,
+        params,
+    )
+    cols = [c[0] for c in cursor.description]
+    return [dict(zip(cols, row)) for row in cursor.fetchall()]
+
+
+def rejected_dois(cursor, source: str, dataset_id: str) -> List[str]:
+    cursor.execute(
+        f"SELECT doi FROM {CANDIDATES_TABLE} WHERE source = %s AND dataset_id = %s AND review_call = %s",
+        (source, dataset_id, CALL_NOT_PRIMARY),
+    )
+    return [r[0] for r in cursor.fetchall()]
+
+
+def save_proposal(
+    cursor,
+    source: str,
+    dataset_id: str,
+    result: Dict[str, Any],
+    *,
+    model: str,
+    reasoning_effort: Optional[str],
+    prompt_version: int,
+    dataset_updated_at: Any,
+    run_id: Optional[str],
+) -> None:
+    """
+    Write one dataset's search result. Candidates a person already called are
+    kept as they are (their search metadata is refreshed); unreviewed
+    candidates from an earlier search are replaced. A failed search does not
+    touch the candidates or a person's status.
+    """
+    status = result["status"]
+    if status == STATUS_ERROR:
+        cursor.execute(
+            f"""
+            INSERT INTO {REVIEWS_TABLE} (source, dataset_id, status, model, reasoning_effort, prompt_version,
+                                         error, error_kind, run_id, searched_at, cost_usd)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, now(), %s)
+            ON CONFLICT (source, dataset_id) DO UPDATE SET
+                status = CASE WHEN {REVIEWS_TABLE}.status IN %s THEN EXCLUDED.status ELSE {REVIEWS_TABLE}.status END,
+                error = EXCLUDED.error, error_kind = EXCLUDED.error_kind, run_id = EXCLUDED.run_id,
+                searched_at = EXCLUDED.searched_at, updated_at = now()
+            """,
+            (source, dataset_id, STATUS_ERROR, model, reasoning_effort, prompt_version,
+             result.get("error"), result.get("error_kind"), run_id, result.get("cost_usd") or 0,
+             SEARCH_STATUSES),
+        )
+        return
+
+    cursor.execute(
+        f"DELETE FROM {CANDIDATES_TABLE} WHERE source = %s AND dataset_id = %s AND review_call IS NULL",
+        (source, dataset_id),
+    )
+    # Called candidates stay, but the model's verdict on them is this search's or none.
+    cursor.execute(
+        f"""UPDATE {CANDIDATES_TABLE} SET llm_verdict = NULL, llm_note = NULL, is_llm_choice = FALSE
+            WHERE source = %s AND dataset_id = %s""",
+        (source, dataset_id),
+    )
+    for cand in result["candidates"]:
+        cursor.execute(
+            f"""
+            INSERT INTO {CANDIDATES_TABLE}
+                (source, dataset_id, doi, title, authors, year, venue, work_type, abstract,
+                 found_by, evidence, llm_verdict, llm_note, is_llm_choice)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (source, dataset_id, lower(doi)) DO UPDATE SET
+                title = COALESCE(EXCLUDED.title, {CANDIDATES_TABLE}.title),
+                authors = COALESCE(EXCLUDED.authors, {CANDIDATES_TABLE}.authors),
+                year = COALESCE(EXCLUDED.year, {CANDIDATES_TABLE}.year),
+                venue = COALESCE(EXCLUDED.venue, {CANDIDATES_TABLE}.venue),
+                work_type = COALESCE(EXCLUDED.work_type, {CANDIDATES_TABLE}.work_type),
+                abstract = COALESCE(EXCLUDED.abstract, {CANDIDATES_TABLE}.abstract),
+                found_by = ARRAY(SELECT DISTINCT unnest({CANDIDATES_TABLE}.found_by || EXCLUDED.found_by)),
+                evidence = {CANDIDATES_TABLE}.evidence || EXCLUDED.evidence,
+                llm_verdict = EXCLUDED.llm_verdict, llm_note = EXCLUDED.llm_note,
+                is_llm_choice = EXCLUDED.is_llm_choice, updated_at = now()
+            """,
+            (source, dataset_id, cand["doi"], cand.get("title"), Json(cand.get("authors") or None),
+             cand.get("year"), cand.get("venue"), cand.get("type"), cand.get("abstract"),
+             list(cand["found_by"]), Json(cand.get("evidence") or {}), cand.get("llm_verdict"),
+             cand.get("llm_note"), bool(cand.get("is_llm_choice"))),
+        )
+    cursor.execute(
+        f"""
+        INSERT INTO {REVIEWS_TABLE}
+            (source, dataset_id, status, choice_doi, confidence, reasoning, model, reasoning_effort,
+             prompt_version, cost_usd, usage, memory, warnings, error, error_kind, dataset_updated_at,
+             run_id, searched_at)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NULL, NULL, %s, %s, now())
+        ON CONFLICT (source, dataset_id) DO UPDATE SET
+            status = EXCLUDED.status, choice_doi = EXCLUDED.choice_doi, confidence = EXCLUDED.confidence,
+            reasoning = EXCLUDED.reasoning, model = EXCLUDED.model, reasoning_effort = EXCLUDED.reasoning_effort,
+            prompt_version = EXCLUDED.prompt_version, cost_usd = EXCLUDED.cost_usd, usage = EXCLUDED.usage,
+            memory = EXCLUDED.memory, warnings = EXCLUDED.warnings, error = NULL, error_kind = NULL,
+            dataset_updated_at = EXCLUDED.dataset_updated_at, run_id = EXCLUDED.run_id,
+            searched_at = EXCLUDED.searched_at,
+            reviewed_by = NULL, reviewed_at = NULL, review_note = NULL, updated_at = now()
+        """,
+        (source, dataset_id, status, result.get("choice_doi"), result.get("confidence"), result.get("reasoning"),
+         model, reasoning_effort, prompt_version, result.get("cost_usd") or 0, Json(result.get("usage")),
+         Json(_memory_record(result.get("memory"))), Json(result.get("warnings") or []),
+         dataset_updated_at, run_id),
+    )
+
+
+def _memory_record(memory: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """What the from-memory question said and how its check came out (no usage blob)."""
+    if not memory:
+        return None
+    return {k: memory.get(k) for k in ("outcome", "answer", "error", "error_kind")}
+
+
+def record_run(cursor, run: Dict[str, Any]) -> None:
+    cursor.execute(
+        f"""
+        INSERT INTO {RUNS_TABLE} (run_id, started_at, finished_at, archives, model, prompt_version, datasets,
+                                  by_status, cost_usd, telemetry, failed_batches)
+        VALUES (%(run_id)s, %(started_at)s, now(), %(archives)s, %(model)s, %(prompt_version)s, %(datasets)s,
+                %(by_status)s, %(cost_usd)s, %(telemetry)s, %(failed_batches)s)
+        ON CONFLICT (run_id) DO UPDATE SET finished_at = now(), datasets = EXCLUDED.datasets,
+            by_status = EXCLUDED.by_status, cost_usd = EXCLUDED.cost_usd, telemetry = EXCLUDED.telemetry,
+            failed_batches = EXCLUDED.failed_batches
+        """,
+        {**run, "by_status": Json(run.get("by_status") or {}), "telemetry": Json(run.get("telemetry") or {})},
+    )
