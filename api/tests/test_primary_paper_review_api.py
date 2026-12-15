@@ -132,6 +132,16 @@ def test_list_orders_proposals_first_and_counts(client):
     assert [i["dataset_id"] for i in found["items"]] == ["000001"]
 
 
+def test_list_all_archives_and_archive_counts(client):
+    r = client.get("/api/reviews/primary-papers", params={"source": "all"}).json()
+    assert r["archive_counts"] == {"DANDI": 2, "OpenNeuro": 0, "CRCNS": 0, "SPARC": 0}
+    assert {(i["source"], i["dataset_id"]) for i in r["items"]} == {("DANDI", "000001"), ("DANDI", "000002")}
+    assert r["items"][0]["dataset_title"] == "Mouse V1 recordings"
+    empty = client.get("/api/reviews/primary-papers", params={"source": "OpenNeuro"}).json()
+    assert empty["total"] == 0 and empty["counts"] == {}
+    assert client.get("/api/reviews/primary-papers", params={"source": "Nope"}).status_code == 400
+
+
 def test_list_sorts_and_names_the_confirmed_paper(client):
     by_dataset = client.get("/api/reviews/primary-papers", params={"sort": "dataset"}).json()
     assert [i["dataset_id"] for i in by_dataset["items"]] == ["000001", "000002"]

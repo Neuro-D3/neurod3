@@ -1022,7 +1022,7 @@ function DatasetFunnelRows({ entry }: { entry: PaperMappingSourceSummary }) {
             {!searched ? <span className="mt-2 block text-muted">The weekly AI search covers DANDI only so far.</span> : null}
           </>
         }
-        note={byAi > 0 ? <AiNote text={`${formatNumber(byAi)} by AI`} to={reviewLink(entry.source, 'confirmed')} title={AI_HELP} /> : null}
+        note={byAi > 0 ? <AiNote text={`${plural(byAi, 'dataset', 'datasets')} by AI`} to={reviewLink(entry.source, 'confirmed')} title={AI_HELP} /> : null}
       />
       <FunnelRow
         dot="bg-bar"
@@ -1110,6 +1110,7 @@ function PrimaryPapersRow({ entry }: { entry: PaperMappingSourceSummary }) {
               [AI_RECOVERED, formatNumber(byAi)],
             ]}
           />
+          <span className="mt-1.5 block text-muted">Each paper counted once; several datasets can share one.</span>
         </>
       )}
       {buckets.length > 0 && (
@@ -1130,7 +1131,7 @@ function PrimaryPapersRow({ entry }: { entry: PaperMappingSourceSummary }) {
       label="Primary papers"
       value={formatNumber(entry.distinct_mapped_primary_papers)}
       details={byAi > 0 || buckets.length > 0 ? details : undefined}
-      note={byAi > 0 ? <AiNote text={`${formatNumber(byAi)} by AI`} title={AI_HELP} /> : null}
+      note={byAi > 0 ? <AiNote text={`${plural(byAi, 'paper', 'papers')} by AI`} title={`${AI_HELP}. Counted once each: several datasets can share one paper.`} /> : null}
     />
   );
 }

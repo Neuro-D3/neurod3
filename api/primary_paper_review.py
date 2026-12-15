@@ -171,13 +171,13 @@ SORTS = {
     "status": "array_position(%(order)s::text[], r.status) NULLS LAST, r.searched_at DESC NULLS LAST, r.dataset_id",
     "confidence": "r.confidence DESC NULLS LAST, r.dataset_id",
     "reviewed": "r.reviewed_at DESC NULLS LAST, r.dataset_id",
-    "dataset": "r.dataset_id",
+    "dataset": "r.dataset_id, r.source",
 }
 
 
 @router.get("")
 def list_reviews(
-    source: str = Query("DANDI"),
+    source: str = Query("DANDI", description="An archive, or 'all'"),
     status: Optional[str] = Query(None, description="Comma-separated statuses"),
     search: Optional[str] = Query(None),
     limit: int = Query(50, ge=1, le=500),
@@ -185,27 +185,37 @@ def list_reviews(
     sort: str = Query("status", description="status | confidence | reviewed | dataset"),
     reviewer: Reviewer = Depends(require_reviewer),
 ) -> Dict[str, Any]:
-    source = _source(source)
+    sources = list(DATASET_TABLES) if source.lower() == "all" else [_source(source)]
     if sort not in SORTS:
         raise HTTPException(status_code=422, detail=f"sort must be one of {', '.join(SORTS)}")
     statuses = [s.strip() for s in (status or "").split(",") if s.strip()]
     with _conn() as conn, conn.cursor(row_factory=dict_row) as cursor:
         if not _tables_exist(cursor):
-            return {"tables_missing": True, "counts": {}, "total": 0, "items": []}
-        table = _dataset_table(cursor, source)
-        ds_join = f"LEFT JOIN {table} d ON d.dataset_id = r.dataset_id" if table else ""
-        ds_json = "to_jsonb(d)" if table else "'{}'::jsonb"
+            return {"tables_missing": True, "counts": {}, "archive_counts": {}, "total": 0, "items": []}
+        # The archives' dataset rows, for titles and search, as one (source, dataset_id, j) set.
+        parts = []
+        for src in sources:
+            table = _dataset_table(cursor, src)
+            if table:
+                parts.append(f"SELECT '{src}'::text AS source, t.dataset_id::text AS dataset_id, to_jsonb(t) AS j "
+                             f"FROM {table} t")
+        ds_join = (f"LEFT JOIN ({' UNION ALL '.join(parts)}) ds "
+                   f"ON ds.source = r.source AND ds.dataset_id = r.dataset_id") if parts else ""
+        ds_json = "ds.j" if parts else "'{}'::jsonb"
         # Imported calls (find_reuse's review) have no title: fall back to the papers table.
         cursor.execute("SELECT to_regclass('public.papers') IS NOT NULL AS ok")
         papers_title = ("(SELECT p.title FROM papers p WHERE lower(p.paper_doi) = lower(c.doi) LIMIT 1)"
                         if cursor.fetchone()["ok"] else "NULL")
 
-        cursor.execute(f"SELECT status, COUNT(*)::int AS n FROM {REVIEWS_TABLE} WHERE source = %s GROUP BY status",
-                       (source,))
+        cursor.execute(f"SELECT status, COUNT(*)::int AS n FROM {REVIEWS_TABLE} WHERE source = ANY(%s) GROUP BY status",
+                       (sources,))
         counts = {row["status"]: row["n"] for row in cursor.fetchall()}
+        cursor.execute(f"SELECT source, COUNT(*)::int AS n FROM {REVIEWS_TABLE} GROUP BY source")
+        archive_counts = {src: 0 for src in DATASET_TABLES}
+        archive_counts.update({row["source"]: row["n"] for row in cursor.fetchall()})
 
-        where = ["r.source = %(source)s"]
-        params: Dict[str, Any] = {"source": source, "limit": limit, "offset": offset, "order": STATUS_ORDER}
+        where = ["r.source = ANY(%(sources)s)"]
+        params: Dict[str, Any] = {"sources": sources, "limit": limit, "offset": offset, "order": STATUS_ORDER}
         if statuses:
             where.append("r.status = ANY(%(statuses)s)")
             params["statuses"] = statuses
@@ -221,7 +231,7 @@ def list_reviews(
 
         cursor.execute(
             f"""
-            SELECT r.dataset_id, r.status, r.choice_doi, r.confidence, r.searched_at, r.reviewed_by, r.reviewed_at,
+            SELECT r.source, r.dataset_id, r.status, r.choice_doi, r.confidence, r.searched_at, r.reviewed_by, r.reviewed_at,
                    {ds_json}->>'title' AS dataset_title,
                    ch.title AS choice_title, ch.year AS choice_year, ch.found_by AS choice_found_by,
                    (SELECT COUNT(*)::int FROM {CANDIDATES_TABLE} c
@@ -243,7 +253,7 @@ def list_reviews(
             params,
         )
         items = [_jsonable(row) for row in cursor.fetchall()]
-    return {"tables_missing": False, "counts": counts, "total": total, "items": items}
+    return {"tables_missing": False, "counts": counts, "archive_counts": archive_counts, "total": total, "items": items}
 
 
 def _detail(cursor, source: str, dataset_id: str) -> Dict[str, Any]:

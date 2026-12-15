@@ -39,26 +39,48 @@ import {
 
 const SOURCE = 'DANDI';
 const ARCHIVES = ['DANDI', 'OpenNeuro', 'CRCNS', 'SPARC'];
+/** The archive filter: one archive, or 'all'. */
+type ArchiveKey = string;
+
+/** An open review: which archive and dataset. */
+interface OpenReview {
+  source: string;
+  id: string;
+}
+
+/** ?dataset= is "000021" (in the chosen archive) or "DANDI:000021" (needed when the archive is 'all'). */
+function parseDataset(value: string | null, archive: ArchiveKey): OpenReview | null {
+  if (!value) return null;
+  const [a, b] = value.includes(':') ? value.split(':', 2) : [archive, value];
+  const source = ARCHIVES.find((x) => x.toLowerCase() === a.toLowerCase());
+  return source && b ? { source, id: b } : null;
+}
 
 /**
  * The view the URL asks for: ?archive=DANDI&status=waiting (a FILTERS key),
  * as linked from the Paper Mapping card. Unknown values fall back.
  */
-function viewFromUrl(): { archive: string; filter: string; dataset: string | null; sort: SortKey } {
+function viewFromUrl(): { archive: ArchiveKey; filter: string; dataset: OpenReview | null; sort: SortKey } {
   const q = new URLSearchParams(window.location.search);
-  const archive = ARCHIVES.find((a) => a.toLowerCase() === (q.get('archive') || '').toLowerCase()) ?? SOURCE;
+  const asked = (q.get('archive') || '').toLowerCase();
+  const archive = asked === 'all' ? 'all' : ARCHIVES.find((a) => a.toLowerCase() === asked) ?? SOURCE;
   const status = q.get('status') || '';
   const sort = (SORTS.find((x) => x.key === q.get('sort'))?.key ?? 'status') as SortKey;
-  return { archive, filter: FILTERS.some((f) => f.key === status) ? status : 'to_review', dataset: q.get('dataset'), sort };
+  return {
+    archive,
+    filter: FILTERS.some((f) => f.key === status) ? status : 'to_review',
+    dataset: parseDataset(q.get('dataset'), archive),
+    sort,
+  };
 }
 
 /** Keep the view in the URL (replacing, not pushing), so it can be linked and survives sign-in. */
-function writeViewToUrl(view: { archive: string; filter: string; dataset: string | null; sort: SortKey }) {
+function writeViewToUrl(view: { archive: ArchiveKey; filter: string; dataset: OpenReview | null; sort: SortKey }) {
   const q = new URLSearchParams(window.location.search);
   q.set('tab', 'review');
   q.set('archive', view.archive);
   q.set('status', view.filter);
-  if (view.dataset) q.set('dataset', view.dataset);
+  if (view.dataset) q.set('dataset', view.archive === 'all' ? `${view.dataset.source}:${view.dataset.id}` : view.dataset.id);
   else q.delete('dataset');
   if (view.sort !== 'status') q.set('sort', view.sort);
   else q.delete('sort');
@@ -264,7 +286,9 @@ export default function PrimaryPaperReview() {
 
 function ReviewWorkspace({ login, onSignOut }: { login: string; onSignOut: () => void }) {
   const [initial] = useState(viewFromUrl);
-  const archive = initial.archive;
+  const [archive, setArchive] = useState<ArchiveKey>(initial.archive);
+  // Per-archive review counts, kept from the last response so the buttons don't flicker.
+  const [archiveCounts, setArchiveCounts] = useState<Record<string, number>>({});
   const [filter, setFilter] = useState(initial.filter);
   const [sort, setSort] = useState<SortKey>(initial.sort);
   const [search, setSearch] = useState('');
@@ -272,14 +296,14 @@ function ReviewWorkspace({ login, onSignOut }: { login: string; onSignOut: () =>
   const [list, setList] = useState<ReviewList | null>(null);
   const [listLoading, setListLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [selected, setSelected] = useState<string | null>(initial.dataset);
+  const [selected, setSelected] = useState<OpenReview | null>(initial.dataset);
 
   useEffect(() => writeViewToUrl({ archive, filter, dataset: selected, sort }), [archive, filter, selected, sort]);
   const [reloadKey, setReloadKey] = useState(0);
 
   const statuses = useMemo(() => FILTERS.find((f) => f.key === filter)?.statuses ?? [], [filter]);
 
-  useEffect(() => setPage(0), [filter, search, sort]);
+  useEffect(() => setPage(0), [archive, filter, search, sort]);
 
   useEffect(() => {
     let cancelled = false;
@@ -289,6 +313,7 @@ function ReviewWorkspace({ login, onSignOut }: { login: string; onSignOut: () =>
         .then((r) => {
           if (cancelled) return;
           setList(r);
+          if (r.archive_counts) setArchiveCounts(r.archive_counts);
           setError(null);
         })
         .catch((e) => !cancelled && setError(e.message))
@@ -311,6 +336,26 @@ function ReviewWorkspace({ login, onSignOut }: { login: string; onSignOut: () =>
 
   return (
     <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Archive">
+        <span className="mr-1 text-[11px] font-bold uppercase tracking-[0.08em] text-muted">Archive</span>
+        {['all', ...ARCHIVES].map((a) => (
+          <Button
+            key={a}
+            size="sm"
+            variant={archive === a ? 'primary' : 'ghost'}
+            aria-pressed={archive === a}
+            onClick={() => {
+              setArchive(a);
+              setSelected(null);
+            }}
+          >
+            {a === 'all' ? 'All' : a}
+            <span className="tabular-nums opacity-70">
+              {a === 'all' ? Object.values(archiveCounts).reduce((x, y) => x + y, 0) || '' : archiveCounts[a] ?? ''}
+            </span>
+          </Button>
+        ))}
+      </div>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <div className="flex flex-wrap gap-1.5" role="group" aria-label="Review status">
           {FILTERS.map((f) => (
@@ -369,7 +414,8 @@ function ReviewWorkspace({ login, onSignOut }: { login: string; onSignOut: () =>
           <table className={cx('w-full min-w-[760px] border-collapse text-left text-[13px]', listLoading && list && 'opacity-60')}>
             <thead>
               <tr className="border-b border-line-2 text-[11px] uppercase tracking-[0.06em] text-muted">
-                <th className="px-4 py-2 font-bold">Dataset</th>
+                {archive === 'all' ? <th className="px-4 py-2 font-bold">Archive</th> : null}
+                <th className={cx('py-2 font-bold', archive === 'all' ? 'px-3' : 'px-4')}>Dataset</th>
                 <th className="px-3 py-2 font-bold">Status</th>
                 <th className="px-3 py-2 font-bold">Paper</th>
                 <th className="px-3 py-2 text-right font-bold" title="The model's confidence in its pick, 1-10">Conf.</th>
@@ -380,15 +426,16 @@ function ReviewWorkspace({ login, onSignOut }: { login: string; onSignOut: () =>
             <tbody className="divide-y divide-line-2">
               {(list?.items ?? []).map((item) => (
                 <ReviewRow
-                  key={item.dataset_id}
+                  key={`${item.source}:${item.dataset_id}`}
                   item={item}
-                  active={item.dataset_id === selected}
-                  onSelect={() => setSelected(item.dataset_id)}
+                  showArchive={archive === 'all'}
+                  active={!!selected && item.dataset_id === selected.id && item.source === selected.source}
+                  onSelect={() => setSelected({ source: item.source, id: item.dataset_id })}
                 />
               ))}
               {list && list.items.length === 0 && !listLoading ? (
                 <tr>
-                  <td colSpan={6} className="px-4 py-6 text-sm text-muted">
+                  <td colSpan={archive === 'all' ? 7 : 6} className="px-4 py-6 text-sm text-muted">
                     Nothing here.
                   </td>
                 </tr>
@@ -412,8 +459,8 @@ function ReviewWorkspace({ login, onSignOut }: { login: string; onSignOut: () =>
       </section>
 
       {selected ? (
-        <Drawer label={`Review of ${archive} ${selected}`} onClose={() => setSelected(null)}>
-          <ReviewDetailPanel key={selected} source={archive} datasetId={selected} onChanged={onChanged} />
+        <Drawer label={`Review of ${selected.source} ${selected.id}`} onClose={() => setSelected(null)}>
+          <ReviewDetailPanel key={`${selected.source}:${selected.id}`} source={selected.source} datasetId={selected.id} onChanged={onChanged} />
         </Drawer>
       ) : null}
     </div>
@@ -470,7 +517,17 @@ function Reviewer({ value }: { value: string | null | undefined }) {
   return <span title={who.detail ?? undefined}>{text}</span>;
 }
 
-function ReviewRow({ item, active, onSelect }: { item: ReviewListItem; active: boolean; onSelect: () => void }) {
+function ReviewRow({
+  item,
+  active,
+  showArchive,
+  onSelect,
+}: {
+  item: ReviewListItem;
+  active: boolean;
+  showArchive: boolean;
+  onSelect: () => void;
+}) {
   const confirmed = item.status === 'confirmed';
   const paper = confirmed ? item.confirmed_title || item.confirmed_doi : item.choice_title || item.choice_doi;
   const called = ['confirmed', 'rejected', 'unsure'].includes(item.status);
@@ -482,7 +539,8 @@ function ReviewRow({ item, active, onSelect }: { item: ReviewListItem; active: b
       onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), onSelect())}
       className={cx('cursor-pointer align-top hover:bg-panel focus:bg-panel focus:outline-none', active && 'bg-panel shadow-[inset_3px_0_0] shadow-accent')}
     >
-      <td className="max-w-[18rem] px-4 py-2.5">
+      {showArchive ? <td className="whitespace-nowrap px-4 py-2.5 text-ink-2">{item.source}</td> : null}
+      <td className={cx('max-w-[18rem] py-2.5', showArchive ? 'px-3' : 'px-4')}>
         <span className="block font-mono text-xs text-ink-3">{item.dataset_id}</span>
         <span className="line-clamp-2 font-bold leading-snug text-ink">{item.dataset_title || 'Untitled dataset'}</span>
       </td>
@@ -577,7 +635,7 @@ function ReviewDetailPanel({ source, datasetId, onChanged }: { source: string; d
           ) : null}
           {dataset.url ? (
             <a href={dataset.url} target="_blank" rel="noopener noreferrer" className="ml-auto text-[13px] text-link hover:underline">
-              Open on DANDI
+              Open on {source}
             </a>
           ) : null}
         </div>

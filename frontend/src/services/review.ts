@@ -108,6 +108,8 @@ export type ReviewStatus =
 export type ReviewCall = 'primary' | 'not_primary' | 'unsure';
 
 export interface ReviewListItem {
+  /** The archive (DANDI, OpenNeuro, ...). */
+  source: string;
   dataset_id: string;
   dataset_title: string | null;
   status: ReviewStatus;
@@ -127,6 +129,8 @@ export interface ReviewListItem {
 export interface ReviewList {
   tables_missing: boolean;
   counts: Partial<Record<ReviewStatus, number>>;
+  /** Reviews per archive, over every status. */
+  archive_counts?: Record<string, number>;
   total: number;
   items: ReviewListItem[];
 }
