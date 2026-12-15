@@ -15,7 +15,7 @@ export interface ReviewConfirmation {
 }
 
 export interface PaperProvenance {
-  /** Proposed by an AI and confirmed by a person. */
+  /** Proposed by an AI and confirmed by admin. */
   aiFound: boolean;
   /** One sentence for a tooltip. */
   text: string;
@@ -52,7 +52,7 @@ export function paperProvenance(
   const src = doiSource || '';
   if (src === 'primary_paper_review') {
     const how = (conf?.found_by || []).map((f) => LINKAGE_TEXT[f]).filter(Boolean);
-    const reviewer = conf?.reviewed_by ? `by ${conf.reviewed_by}` : 'by a reviewer';
+    const reviewer = conf?.reviewed_by ? `by ${conf.reviewed_by}` : 'by admin';
     const when = day(conf?.reviewed_at);
     if (conf?.found_by?.length === 1 && conf.found_by[0] === 'reviewer_added') {
       return { aiFound: false, text: `Added by hand ${reviewer}${when ? ` on ${when}` : ''}` };
@@ -63,7 +63,7 @@ export function paperProvenance(
     };
   }
   if (src === 'find_reuse_review') {
-    return { aiFound: true, text: "Proposed by find_reuse's AI, confirmed in find_reuse's review" };
+    return { aiFound: true, text: "Proposed by find_reuse's AI, confirmed by admin in find_reuse's review" };
   }
   return { aiFound: false, text: PIPELINE_TEXT[src] || "From the archive's own records" };
 }

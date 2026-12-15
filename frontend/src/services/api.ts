@@ -87,9 +87,15 @@ export interface PaperMappingSourceSummary extends DatasetFunnel {
   source: 'CRCNS' | 'DANDI' | 'OpenNeuro' | 'SPARC';
   datasets_with_mapped_papers: number;
   distinct_mapped_primary_papers: number;
-  /** Primary papers an AI proposed and a person confirmed, and the datasets they belong to. */
-  ai_found_primary_papers?: number;
-  ai_found_datasets?: number;
+  /** Mapped datasets and distinct papers split by origin: the archive's records, or AI-found and admin-confirmed only. */
+  datasets_from_records?: number | null;
+  datasets_recovered_by_ai?: number | null;
+  papers_from_records?: number | null;
+  papers_recovered_by_ai?: number | null;
+  /** Mapped datasets by how many primary papers they have ("1", "2", "3+"). */
+  papers_per_dataset?: Array<{ papers: string; datasets: number; recovered_by_ai: number }>;
+  /** Where the AI search stands for the archive's no-paper datasets; null without the review table. */
+  ai_review?: { waiting: number; searched_no_paper: number; confirmed_not_mapped: number; not_searched: number } | null;
   citation_edges: number;
   citations_with_contexts: number;
   classified_edges: number;

@@ -36,6 +36,18 @@ import {
  */
 
 const SOURCE = 'DANDI';
+const ARCHIVES = ['DANDI', 'OpenNeuro', 'CRCNS', 'SPARC'];
+
+/**
+ * The view the URL asks for: ?archive=DANDI&status=waiting (a FILTERS key),
+ * as linked from the Paper Mapping card. Unknown values fall back.
+ */
+function viewFromUrl(): { archive: string; filter: string } {
+  const q = new URLSearchParams(window.location.search);
+  const archive = ARCHIVES.find((a) => a.toLowerCase() === (q.get('archive') || '').toLowerCase()) ?? SOURCE;
+  const status = q.get('status') || '';
+  return { archive, filter: FILTERS.some((f) => f.key === status) ? status : 'to_review' };
+}
 const PAGE_SIZE = 50;
 const RETURN_TO = '/paper-mapping?tab=review';
 
@@ -62,6 +74,8 @@ const STATUS_TONE: Record<ReviewStatus, TagTone> = {
 /** The status filter: each group is a set of statuses. */
 const FILTERS: Array<{ key: string; label: string; statuses: ReviewStatus[] }> = [
   { key: 'to_review', label: 'To review', statuses: ['proposed'] },
+  // What the Paper Mapping card calls "waiting for admin review".
+  { key: 'waiting', label: 'Waiting for review', statuses: ['proposed', 'unsure', 'none_chosen'] },
   { key: 'no_pick', label: 'No pick', statuses: ['none_chosen', 'no_candidates'] },
   { key: 'unsure', label: 'Unsure', statuses: ['unsure'] },
   { key: 'confirmed', label: 'Confirmed', statuses: ['confirmed'] },
@@ -190,7 +204,7 @@ function SignInCard({ config, message, onDevLogin }: { config: AuthConfig | null
       {message ? <div className="mt-3 rounded-md border border-warn bg-warn-tint px-3 py-2 text-sm text-warn-ink">{message}</div> : null}
       <div className="mt-4 flex flex-wrap gap-2">
         {config?.github ? (
-          <ButtonLink href={githubSignInUrl(RETURN_TO)}>Sign in with GitHub</ButtonLink>
+          <ButtonLink href={githubSignInUrl(window.location.search.includes('tab=review') ? window.location.pathname + window.location.search : RETURN_TO)}>Sign in with GitHub</ButtonLink>
         ) : null}
         {config?.dev_login ? (
           <Button variant="secondary" onClick={onDevLogin}>
@@ -225,7 +239,8 @@ export default function PrimaryPaperReview() {
 }
 
 function ReviewWorkspace({ login, onSignOut }: { login: string; onSignOut: () => void }) {
-  const [filter, setFilter] = useState('to_review');
+  const [archive] = useState(() => viewFromUrl().archive);
+  const [filter, setFilter] = useState(() => viewFromUrl().filter);
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(0);
   const [list, setList] = useState<ReviewList | null>(null);
@@ -242,7 +257,7 @@ function ReviewWorkspace({ login, onSignOut }: { login: string; onSignOut: () =>
     let cancelled = false;
     setListLoading(true);
     const t = window.setTimeout(() => {
-      fetchReviews({ source: SOURCE, statuses, search, limit: PAGE_SIZE, offset: page * PAGE_SIZE })
+      fetchReviews({ source: archive, statuses, search, limit: PAGE_SIZE, offset: page * PAGE_SIZE })
         .then((r) => {
           if (cancelled) return;
           setList(r);
@@ -255,7 +270,7 @@ function ReviewWorkspace({ login, onSignOut }: { login: string; onSignOut: () =>
       cancelled = true;
       window.clearTimeout(t);
     };
-  }, [statuses, search, page, reloadKey]);
+  }, [archive, statuses, search, page, reloadKey]);
 
   const counts = list?.counts ?? {};
   const countFor = (f: (typeof FILTERS)[number]) =>
@@ -332,7 +347,7 @@ function ReviewWorkspace({ login, onSignOut }: { login: string; onSignOut: () =>
 
         <div className="min-w-0">
           {selected ? (
-            <ReviewDetailPanel key={selected} datasetId={selected} onChanged={onChanged} />
+            <ReviewDetailPanel key={selected} source={archive} datasetId={selected} onChanged={onChanged} />
           ) : (
             <div className="rounded-md border border-dashed border-line px-4 py-10 text-center text-sm text-muted">
               Pick a dataset to see the papers the search weighed.
@@ -389,7 +404,7 @@ function ReviewRow({ item, active, onSelect }: { item: ReviewListItem; active: b
 
 /* ───────────────────────── Detail ───────────────────────── */
 
-function ReviewDetailPanel({ datasetId, onChanged }: { datasetId: string; onChanged: () => void }) {
+function ReviewDetailPanel({ source, datasetId, onChanged }: { source: string; datasetId: string; onChanged: () => void }) {
   const [detail, setDetail] = useState<ReviewDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -404,7 +419,7 @@ function ReviewDetailPanel({ datasetId, onChanged }: { datasetId: string; onChan
 
   useEffect(() => {
     let cancelled = false;
-    fetchReview(SOURCE, datasetId)
+    fetchReview(source, datasetId)
       .then((d) => !cancelled && setDetail(d))
       .catch((e) => !cancelled && setError(e.message));
     return () => {
@@ -447,7 +462,7 @@ function ReviewDetailPanel({ datasetId, onChanged }: { datasetId: string; onChan
       <header className="flex flex-col gap-1.5">
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-mono text-xs text-ink-3">
-            {SOURCE} {datasetId}
+            {source} {datasetId}
           </span>
           <Tag tone={STATUS_TONE[review.status]}>{STATUS_LABEL[review.status]}</Tag>
           {review.reviewed_by ? (
@@ -494,7 +509,7 @@ function ReviewDetailPanel({ datasetId, onChanged }: { datasetId: string; onChan
             key={c.doi}
             c={c}
             busy={busy}
-            onCall={(call, note) => run(`${c.doi}:${call}`, () => setReviewCall(SOURCE, datasetId, c.doi, call, note))}
+            onCall={(call, note) => run(`${c.doi}:${call}`, () => setReviewCall(source, datasetId, c.doi, call, note))}
           />
         ))}
         {known.length ? (
@@ -509,7 +524,7 @@ function ReviewDetailPanel({ datasetId, onChanged }: { datasetId: string; onChan
                     key={c.doi}
                     c={c}
                     busy={busy}
-                    onCall={(call, note) => run(`${c.doi}:${call}`, () => setReviewCall(SOURCE, datasetId, c.doi, call, note))}
+                    onCall={(call, note) => run(`${c.doi}:${call}`, () => setReviewCall(source, datasetId, c.doi, call, note))}
                   />
                 ))}
               </div>
@@ -525,7 +540,7 @@ function ReviewDetailPanel({ datasetId, onChanged }: { datasetId: string; onChan
           onSubmit={async (e) => {
             e.preventDefault();
             if (!newDoi.trim()) return;
-            if (await run('add', () => addReviewPaper(SOURCE, datasetId, newDoi.trim()))) setNewDoi('');
+            if (await run('add', () => addReviewPaper(source, datasetId, newDoi.trim()))) setNewDoi('');
           }}
         >
           <label className="min-w-[16rem] flex-1">
@@ -543,7 +558,7 @@ function ReviewDetailPanel({ datasetId, onChanged }: { datasetId: string; onChan
             variant="ghost"
             disabled={!!busy || hasPrimary || review.status === 'rejected'}
             title={hasPrimary ? 'A paper is called primary; clear that call first' : 'Call every uncalled paper not primary'}
-            onClick={() => run('none', () => markNoPrimaryPaper(SOURCE, datasetId))}
+            onClick={() => run('none', () => markNoPrimaryPaper(source, datasetId))}
           >
             {busy === 'none' ? <Spinner /> : null}
             None of these: no primary paper

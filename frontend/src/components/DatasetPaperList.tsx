@@ -379,13 +379,13 @@ export function DatasetPaperList({
 
       {aiFoundCount > 0 && (
         <p className="m-0 flex items-start gap-1.5 text-xs text-muted">
-          <AiFoundMark title="AI-found, confirmed by a person" className="mt-[1px]" />
+          <AiFoundMark title="AI-found, confirmed by admin" className="mt-[1px]" />
           <span>
             {aiFoundCount === primaryCount
               ? `No original primary paper was found for this dataset in the archive's records. The ${
                   aiFoundCount === 1 ? 'paper' : 'papers'
-                } marked AI-found ${aiFoundCount === 1 ? 'was' : 'were'} proposed by an AI and confirmed by a person; hover the tag for who and when.`
-              : "Papers marked AI-found were proposed by an AI and confirmed by a person; hover the tag for who and when. The other primary papers come from the archive's records."}
+                } marked AI-found ${aiFoundCount === 1 ? 'was' : 'were'} proposed by an AI and confirmed by admin; hover the tag for who and when.`
+              : "Papers marked AI-found were proposed by an AI and confirmed by admin; hover the tag for who and when. The other primary papers come from the archive's records."}
           </span>
         </p>
       )}

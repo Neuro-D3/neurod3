@@ -16,7 +16,7 @@ describe('paperProvenance', () => {
   it('works without the confirmation details', () => {
     expect(paperProvenance('primary_paper_review', null)).toEqual({
       aiFound: true,
-      text: 'Found by our AI search, confirmed by a reviewer',
+      text: 'Found by our AI search, confirmed by admin',
     });
   });
 

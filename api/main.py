@@ -1871,6 +1871,84 @@ def _tool_papers(cursor, source: str, dataset_id: str) -> List[Dict[str, Any]]:
     return _clean_paper_titles([dict(r) for r in cursor.fetchall()])
 
 
+def _primary_paper_origin(cursor, source: str, map_tbl: str, id_col: str) -> Dict[str, Any]:
+    """
+    Where an archive's primary papers came from, for the Paper Mapping card.
+
+    A dataset or paper is "recovered by AI" when every row tying it to the
+    archive came from a review (REVIEWED_PRIMARY_SOURCES: an AI proposed it,
+    an admin confirmed it); one row from the archive's own records makes it
+    the records'. DOIs are compared lower-cased.
+
+      datasets_from_records / datasets_recovered_by_ai   split of mapped datasets
+      papers_from_records / papers_recovered_by_ai       split of distinct papers
+      papers_per_dataset   [{papers: "1"|"2"|"3+", datasets, recovered_by_ai}]
+      ai_review            where the AI search stands for no-paper datasets:
+                           {waiting, searched_no_paper, confirmed_not_mapped,
+                            not_searched}; None without the review table or
+                           dataset_status
+    """
+    reviewed = sorted(REVIEWED_PRIMARY_SOURCES)
+    out: Dict[str, Any] = {
+        "datasets_from_records": None, "datasets_recovered_by_ai": None,
+        "papers_from_records": None, "papers_recovered_by_ai": None,
+        "papers_per_dataset": [], "ai_review": None,
+    }
+    if not _relation_has_column(cursor, map_tbl, "doi_source"):
+        return out
+    cursor.execute(f"""
+        WITH d AS (
+            SELECT {id_col} AS ds, COUNT(DISTINCT lower(paper_doi)) AS n,
+                   bool_and(COALESCE(doi_source, '') = ANY(%s)) AS ai
+            FROM {map_tbl} GROUP BY 1
+        )
+        SELECT CASE WHEN n >= 3 THEN '3+' ELSE n::text END AS papers,
+               COUNT(*)::int AS datasets,
+               COUNT(*) FILTER (WHERE ai)::int AS recovered_by_ai
+        FROM d GROUP BY 1 ORDER BY 1;
+    """, (reviewed,))
+    buckets = [dict(r) for r in cursor.fetchall()]
+    out["papers_per_dataset"] = buckets
+    total = sum(b["datasets"] for b in buckets)
+    ai = sum(b["recovered_by_ai"] for b in buckets)
+    out["datasets_recovered_by_ai"] = ai
+    out["datasets_from_records"] = total - ai
+    cursor.execute(f"""
+        WITH p AS (
+            SELECT lower(paper_doi) AS doi,
+                   bool_and(COALESCE(doi_source, '') = ANY(%s)) AS ai
+            FROM {map_tbl} GROUP BY 1
+        )
+        SELECT COUNT(*) FILTER (WHERE NOT ai)::int AS from_records,
+               COUNT(*) FILTER (WHERE ai)::int AS by_ai
+        FROM p;
+    """, (reviewed,))
+    row = dict(cursor.fetchone() or {})
+    out["papers_from_records"] = row.get("from_records")
+    out["papers_recovered_by_ai"] = row.get("by_ai")
+
+    prefix = (_ARCHIVE_PAPER_TABLES.get(source) or (None,))[0]
+    ds_tbl = f"{prefix}_dataset" if prefix else None
+    if not (ds_tbl and _paper_mapping_relation_exists(cursor, ds_tbl)
+            and _relation_has_column(cursor, ds_tbl, "dataset_status")
+            and _paper_mapping_relation_exists(cursor, "primary_paper_reviews")):
+        return out
+    # Statuses a person still has to look at; the rest are settled.
+    cursor.execute(f"""
+        SELECT
+            COUNT(*) FILTER (WHERE r.status IN ('proposed', 'unsure', 'none_chosen'))::int AS waiting,
+            COUNT(*) FILTER (WHERE r.status IN ('rejected', 'no_candidates'))::int AS searched_no_paper,
+            COUNT(*) FILTER (WHERE r.status = 'confirmed')::int AS confirmed_not_mapped,
+            COUNT(*) FILTER (WHERE r.status IS NULL OR r.status = 'error')::int AS not_searched
+        FROM {ds_tbl} d
+        LEFT JOIN primary_paper_reviews r
+          ON r.source = %s AND r.dataset_id = d.dataset_id::text
+        WHERE d.dataset_status = 'no_paper';
+    """, (source,))
+    out["ai_review"] = dict(cursor.fetchone() or {})
+    return out
+
+
 def _dataset_funnel(cursor, source: str) -> Dict[str, Any]:
     """
     Where an archive's ingested datasets stand, from {prefix}_dataset.dataset_status
@@ -1940,13 +2018,12 @@ async def get_paper_mapping_summary(
                     cursor.execute(f"""
                         SELECT
                             COUNT(DISTINCT {id_col})::int AS datasets_with_mapped_papers,
-                            COUNT(DISTINCT paper_doi)::int AS distinct_mapped_primary_papers,
-                            COUNT(DISTINCT paper_doi) FILTER (WHERE doi_source = ANY(%s))::int AS ai_found_primary_papers,
-                            COUNT(DISTINCT {id_col}) FILTER (WHERE doi_source = ANY(%s))::int AS ai_found_datasets
+                            COUNT(DISTINCT lower(paper_doi))::int AS distinct_mapped_primary_papers
                         FROM {map_tbl};
-                    """, (sorted(REVIEWED_PRIMARY_SOURCES), sorted(REVIEWED_PRIMARY_SOURCES)))
+                    """)
                     map_row = dict(cursor.fetchone() or {})
                     funnel_row = _dataset_funnel(cursor, src_label)
+                    origin_row = _primary_paper_origin(cursor, src_label, map_tbl, id_col)
 
                     ctx_expr = (
                         f"CASE WHEN jsonb_typeof(citation_contexts) = 'array' "
@@ -1970,7 +2047,7 @@ async def get_paper_mapping_summary(
                     cls_row = dict(cursor.fetchone() or {})
                     return {
                         "source": src_label,
-                        **map_row, **cit_row, **cls_row, **funnel_row,
+                        **map_row, **cit_row, **cls_row, **funnel_row, **origin_row,
                     }
 
                 # CRCNS and SPARC paper-mapping tables are optional (their
@@ -2017,7 +2094,7 @@ async def get_paper_mapping_summary(
                 if (not source or source == "SPARC") and sparc_tables_exist:
                     all_dois_parts.append("SELECT DISTINCT paper_doi FROM sparc_paper_map")
                 if all_dois_parts:
-                    cursor.execute(f"SELECT COUNT(DISTINCT paper_doi)::int AS n FROM ({' UNION ALL '.join(all_dois_parts)}) t;")
+                    cursor.execute(f"SELECT COUNT(DISTINCT lower(paper_doi))::int AS n FROM ({' UNION ALL '.join(all_dois_parts)}) t;")
                     distinct_papers = (cursor.fetchone() or {}).get("n", 0)
                 else:
                     distinct_papers = 0
