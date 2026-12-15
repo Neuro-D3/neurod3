@@ -110,14 +110,70 @@ def test_save_keeps_reviewed_candidates_and_replaces_the_rest(cur):
     assert rows == [("10.1/a", None, True, ["author_title_search"]),
                     ("10.1/b", None, False, ["names_dataset_id"]),
                     ("10.1152/jn.00105.2020", "not_primary", False, ["find_reuse_review"])]
+    # Papers nobody has called put the dataset back in the queue; who called the earlier one stays.
     cur.execute("SELECT status, choice_doi, reviewed_by FROM primary_paper_reviews WHERE dataset_id = '000028'")
-    assert cur.fetchone() == ("proposed", "10.1/a", None)
+    assert cur.fetchone() == ("proposed", "10.1/a", "find_reuse review (e9989ab)")
 
     # A second search drops unreviewed candidates it no longer finds.
     _save(cur, "000028", _result(cands=[{"doi": "10.1/A", "found_by": ["llm_memory"], "evidence": {"llm_memory": {}},
                                          "is_llm_choice": True}]))
     cur.execute("SELECT lower(doi), found_by FROM primary_paper_candidates WHERE dataset_id = '000028'")
     assert sorted(cur.fetchall()) == [("10.1/a", ["llm_memory"]), ("10.1152/jn.00105.2020", ["find_reuse_review"])]
+
+
+def _review(cur, ds):
+    cur.execute("SELECT status, reviewed_by, review_note FROM primary_paper_reviews WHERE dataset_id = %s", (ds,))
+    return cur.fetchone()
+
+
+def test_search_keeps_a_person_s_no_primary_paper(cur):
+    """The review tab's "no primary paper": every paper not_primary, status rejected, a note."""
+    _save(cur, "000001", _result())
+    cur.execute("UPDATE primary_paper_candidates SET review_call = 'not_primary', reviewed_by = 'nate', "
+                "reviewed_at = now() WHERE dataset_id = '000001'")
+    cur.execute("UPDATE primary_paper_reviews SET status = 'rejected', reviewed_by = 'nate', reviewed_at = now(), "
+                "review_note = 'asked the lab: no paper' WHERE dataset_id = '000001'")
+    assert sorted(R.rejected_dois(cur, "DANDI", "000001")) == ["10.1/a", "10.1/b"]
+
+    # The archive changed the dataset; the next search finds nothing new (rejected DOIs are excluded).
+    _save(cur, "000001", _result(status="no_candidates", choice=None, cands=[]), updated="2026-02-01")
+    assert _review(cur, "000001") == ("rejected", "nate", "asked the lab: no paper")
+
+    # A later search finds a paper nobody has called: back in the queue, the note and name kept.
+    new = [{"doi": "10.1/new", "found_by": ["llm_memory"], "evidence": {"llm_memory": {}}, "is_llm_choice": True}]
+    _save(cur, "000001", _result(choice="10.1/new", cands=new), updated="2026-03-01")
+    assert _review(cur, "000001") == ("proposed", "nate", "asked the lab: no paper")
+
+
+def test_search_keeps_no_primary_paper_on_a_dataset_without_candidates(cur):
+    _save(cur, "000001", _result(status="no_candidates", choice=None, cands=[]))
+    cur.execute("UPDATE primary_paper_reviews SET status = 'rejected', reviewed_by = 'nate', reviewed_at = now() "
+                "WHERE dataset_id = '000001'")
+    _save(cur, "000001", _result(status="no_candidates", choice=None, cands=[]), updated="2026-02-01")
+    assert _review(cur, "000001") == ("rejected", "nate", None)
+    # Never reviewed: the search's own status stands.
+    _save(cur, "000003", _result(status="no_candidates", choice=None, cands=[]))
+    assert _review(cur, "000003") == ("no_candidates", None, None)
+
+
+def test_search_keeps_an_unsure_call(cur):
+    _save(cur, "000001", _result())
+    cur.execute("UPDATE primary_paper_candidates SET review_call = 'unsure', reviewed_by = 'nate', reviewed_at = now() "
+                "WHERE dataset_id = '000001' AND doi = '10.1/a'")
+    cur.execute("UPDATE primary_paper_reviews SET status = 'unsure', reviewed_by = 'nate', reviewed_at = now() "
+                "WHERE dataset_id = '000001'")
+    _save(cur, "000001", _result(), updated="2026-02-01")  # finds the same two papers again
+    assert _review(cur, "000001") == ("unsure", "nate", None)
+    cur.execute("SELECT review_call FROM primary_paper_candidates WHERE dataset_id = '000001' AND doi = '10.1/a'")
+    assert cur.fetchone() == ("unsure",)
+
+
+def test_a_confirmation_made_during_a_search_survives_its_save(cur):
+    _save(cur, "000001", _result())
+    _call(cur, "000001", "10.1/a", "primary")  # the reviewer confirms while the search is still running
+    _save(cur, "000001", _result())            # the search's save lands afterwards
+    assert _review(cur, "000001") == ("confirmed", "naterose", None)
+    assert [r["dataset_id"] for r in R.datasets_to_apply(cur, "DANDI")] == ["000001"]
 
 
 def test_failed_search_does_not_touch_a_person_s_status(cur):
@@ -210,7 +266,60 @@ def test_datasets_to_apply_and_mark_applied(cur):
     assert [r["dataset_id"] for r in R.datasets_to_apply(cur, "DANDI")] == ["000001"]
 
 
+def test_a_call_made_during_an_apply_run_is_applied_by_the_next(cur):
+    cur.execute("CREATE TABLE dandi_paper_map (id SERIAL, dandi_id TEXT, paper_doi TEXT)")
+    _save(cur, "000001", _result())
+    _call(cur, "000001", "10.1/a", "primary")
+    cur.execute("SELECT clock_timestamp()")
+    selected_at = cur.fetchone()[0]  # the apply run picks its datasets here
+    cur.execute("INSERT INTO dandi_paper_map (dandi_id, paper_doi) VALUES ('000001', '10.1/a')")  # and maps 10.1/a
+    _call(cur, "000001", "10.1/b", "primary")  # meanwhile the reviewer confirms a second paper
+    assert R.mark_applied(cur, "DANDI", ["000001"], "run9", applied_at=selected_at.isoformat()) == 1
+    assert R.datasets_to_apply(cur, "DANDI") == [
+        {"dataset_id": "000001", "dois": ["10.1/b"], "reviewers": ["naterose"]}]
+
+
+def test_unmapped_confirmations_are_left_for_the_next_run(cur):
+    cur.execute("CREATE TABLE dandi_paper_map (id SERIAL, dandi_id TEXT, paper_doi TEXT)")
+    for ds in ("000001", "000003"):
+        _save(cur, ds, _result())
+        _call(cur, ds, "10.1/a", "primary")
+    cur.execute("INSERT INTO dandi_paper_map (dandi_id, paper_doi) VALUES ('000003', '10.1/A')")  # mapped
+    # 000001's paper did not reach the map (say the archive's API failed): it is not stamped.
+    assert R.unmapped_confirmations(cur, "DANDI", ["000001", "000003"]) == {"000001": ["10.1/a"]}
+    assert R.unmapped_confirmations(cur, "DANDI", []) == {}
+    assert R.mark_applied(cur, "DANDI", ["000003"], "run9") == 1
+    assert [r["dataset_id"] for r in R.datasets_to_apply(cur, "DANDI")] == ["000001"]
+
+
+def test_a_paper_the_resolver_refuses_is_not_retried(cur):
+    from utils.paper_resolution import EXCLUDED_PRIMARY_PAPERS
+
+    cur.execute("CREATE TABLE dandi_paper_map (id SERIAL, dandi_id TEXT, paper_doi TEXT)")
+    ds, refused = next((d, sorted(p)[0]) for d, p in sorted(EXCLUDED_PRIMARY_PAPERS.items()))
+    cur.execute("INSERT INTO dandi_dataset (dataset_id, title, dataset_status) VALUES (%s, 't', 'no_paper') "
+                "ON CONFLICT (dataset_id) DO NOTHING", (ds,))
+    cand = [{"doi": refused.upper(), "found_by": ["llm_memory"], "evidence": {"llm_memory": {}}, "is_llm_choice": True}]
+    _save(cur, ds, _result(choice=refused, cands=cand))
+    _call(cur, ds, refused.upper(), "primary")
+    assert R.unmapped_confirmations(cur, "DANDI", [ds]) == {}
+
+
+def test_apply_gives_up_after_max_attempts(cur):
+    _save(cur, "000001", _result())
+    _call(cur, "000001", "10.1/a", "primary")
+    for _ in range(R.MAX_APPLY_ATTEMPTS - 1):
+        assert R.count_apply_attempt(cur, "DANDI", ["000001"]) == []
+    assert R.count_apply_attempt(cur, "DANDI", ["000001"]) == ["000001"]
+    R.mark_applied(cur, "DANDI", ["000001"], "run9")
+    assert R.datasets_to_apply(cur, "DANDI") == []
+    cur.execute("SELECT apply_attempts FROM primary_paper_reviews WHERE dataset_id = '000001'")
+    assert cur.fetchone() == (0,)  # a new call starts the count again
+    assert R.count_apply_attempt(cur, "DANDI", []) == []
+
+
 def test_review_helpers_without_tables(cur):
     cur.execute(f"DROP TABLE {R.CANDIDATES_TABLE}")
     assert R.reviewed_paper_calls(cur, "DANDI", ["000001"]) == {}
     assert R.datasets_to_apply(cur, "DANDI") == []
+    assert R.unmapped_confirmations(cur, "DANDI", ["000001"]) == {}

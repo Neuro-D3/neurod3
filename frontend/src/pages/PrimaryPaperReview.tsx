@@ -653,7 +653,9 @@ function ReviewDetailPanel({ source, datasetId, onChanged }: { source: string; d
           <Tag tone={STATUS_TONE[review.status]}>{STATUS_LABEL[review.status]}</Tag>
           {review.reviewed_by ? (
             <span className="text-xs text-muted">
-              by <Reviewer value={review.reviewed_by} />, {formatDate(review.reviewed_at)}
+              {/* A later search can put a reviewed dataset back in the queue; its reviewer stays on record. */}
+              {['confirmed', 'rejected', 'unsure'].includes(review.status) ? 'by ' : 'earlier call by '}
+              <Reviewer value={review.reviewed_by} />, {formatDate(review.reviewed_at)}
             </span>
           ) : null}
           {dataset.url ? (

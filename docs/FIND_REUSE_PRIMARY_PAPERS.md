@@ -171,6 +171,12 @@ resolver's `EXCLUDED_PRIMARY_PAPERS` are loaded as calls on the first run.
 A dataset is searched again only if it changed in the archive, the last search
 failed, or `PROMPT_VERSION` was bumped; never once confirmed.
 
+A later search never undoes a person's review. The dataset's status follows the
+calls on its papers: confirmed with a primary call, unsure with an unsure call,
+and "no primary paper" stays as the reviewer left it. It goes back to waiting
+only when the search finds a paper nobody has called. The reviewer's name, date
+and note are kept either way.
+
 ### Scored against find_reuse's review (2026-12-14)
 
 `python -m utils.primary_paper_eval` runs the search on the 163 reviewed
@@ -249,10 +255,21 @@ that list. The exclusion list still wins over both.
 The daily mapping run only maps new datasets, so `primary_paper_apply`
 (daily 07:00 UTC, paused at creation) finds confirmed datasets whose confirmed
 paper is not in `dandi_paper_map` yet, runs `dandi_paper_mapping` on exactly
-those, stamps `applied_at` (so a paper the resolver cannot use isn't retried
-daily; confirming again retries it), and then, with `classify` on, runs
+those, stamps `applied_at`, and then, with `classify` on, runs
 `paper_reuse_classification` on the same datasets (`max_edges_per_run`, 500
 by default).
+
+What gets stamped:
+
+- A dataset whose confirmed paper is now in the map, or whose paper the
+  resolver refuses for good (the exclusion list), is stamped and not retried;
+  confirming again retries it.
+- A dataset whose paper is still missing, for example because DANDI's API
+  failed during the mapping run, is left for the next daily run. After
+  `MAX_APPLY_ATTEMPTS` (5) runs in a row it is stamped anyway and logged as an
+  error; a new call on the dataset starts the count again.
+- The stamp is the time the run chose its datasets, not the time it finished,
+  so a paper confirmed while the run was mapping is applied by the next run.
 
 DANDI only for now: the other archives' resolvers don't read the review
 table.

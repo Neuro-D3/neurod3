@@ -13,8 +13,13 @@ mapped yet, so a confirmed dataset needs a targeted run. Daily, this DAG:
                  rest of the run when there are none;
   2. map         runs ``dandi_paper_mapping`` on exactly those datasets and
                  waits for it;
-  3. mark_applied  stamps ``applied_at`` so a paper the resolver cannot use is
-                 not retried every day (a new confirmation retries it);
+  3. mark_applied  stamps ``applied_at`` on the datasets whose confirmed paper
+                 is now in the map, or that the resolver refuses for good (its
+                 exclusion list). A dataset whose paper is still missing, say
+                 because the archive's API failed, is left for the next run,
+                 up to MAX_APPLY_ATTEMPTS runs. The stamp is the time ``select``
+                 chose the datasets, so a call made while this run was mapping
+                 is picked up by the next one;
   4. classify    when ``classify`` is on, runs ``paper_reuse_classification``
                  on the same datasets' new citations, up to
                  ``max_edges_per_run`` pairs.
@@ -51,7 +56,14 @@ except Exception:  # pragma: no cover
         Param = None  # type: ignore
 
 from utils.database import get_db_connection
-from utils.primary_paper_reviews import datasets_to_apply, ensure_review_tables, mark_applied
+from utils.primary_paper_reviews import (
+    MAX_APPLY_ATTEMPTS,
+    count_apply_attempt,
+    datasets_to_apply,
+    ensure_review_tables,
+    mark_applied,
+    unmapped_confirmations,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +72,7 @@ SOURCE = "DANDI"
 MAPPING_DAG_ID = "dandi_paper_mapping"
 CLASSIFICATION_DAG_ID = "paper_reuse_classification"
 SELECTED_XCOM = "{{ ti.xcom_pull(task_ids='select') }}"
+CUTOFF_KEY = "selected_at"
 
 
 def select(**context) -> List[str]:
@@ -67,8 +80,13 @@ def select(**context) -> List[str]:
     with get_db_connection() as conn:
         with conn.cursor() as cursor:
             ensure_review_tables(cursor)
+            # Taken before the datasets are read: a call made after this moment
+            # is newer than the applied_at stamp and is applied by the next run.
+            cursor.execute("SELECT clock_timestamp()")
+            selected_at = cursor.fetchone()[0]
             todo = datasets_to_apply(cursor, SOURCE)
         conn.commit()
+    context["ti"].xcom_push(key=CUTOFF_KEY, value=selected_at.isoformat())
     if not todo:
         raise AirflowSkipException("No confirmed primary papers waiting to be mapped")
     for row in todo:
@@ -79,13 +97,27 @@ def select(**context) -> List[str]:
 
 
 def apply_done(**context) -> int:
-    ids: List[str] = list(context["ti"].xcom_pull(task_ids="select") or [])
+    """Stamp what the mapping run settled; leave the rest for the next run."""
+    ti = context["ti"]
+    ids: List[str] = list(ti.xcom_pull(task_ids="select") or [])
+    selected_at = ti.xcom_pull(task_ids="select", key=CUTOFF_KEY)
     run_id = context["run_id"]
     with get_db_connection() as conn:
         with conn.cursor() as cursor:
-            n = mark_applied(cursor, SOURCE, ids, run_id)
+            missing = unmapped_confirmations(cursor, SOURCE, ids)
+            gave_up = count_apply_attempt(cursor, SOURCE, sorted(missing))
+            done = [ds for ds in ids if ds not in missing]
+            n = mark_applied(cursor, SOURCE, done + gave_up, run_id, applied_at=selected_at)
         conn.commit()
-    logger.info("Marked %d reviews applied (run %s)", n, run_id)
+    for ds, dois in sorted(missing.items()):
+        if ds in gave_up:
+            logger.error("%s %s: %s still not mapped after %d runs; giving up until a reviewer calls it again",
+                         SOURCE, ds, ", ".join(dois), MAX_APPLY_ATTEMPTS)
+        else:
+            logger.warning("%s %s: %s is confirmed but was not mapped by this run; the next run tries again",
+                           SOURCE, ds, ", ".join(dois))
+    logger.info("Marked %d reviews applied (run %s): %d mapped or refused by the resolver, %d given up, %d left to retry",
+                n, run_id, len(done), len(gave_up), len(missing) - len(gave_up))
     return n
 
 

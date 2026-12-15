@@ -38,6 +38,7 @@ from psycopg2.extras import Json
 
 from utils.database import _existing_columns, apply_schema_ddl
 from utils.dataset_status import SOURCE_TABLES, STATUS_NO_PAPER
+from utils.find_reuse_core import normalize_doi
 from utils.find_reuse_review_calls import (
     CALL_NOT_PRIMARY,
     CALL_PRIMARY,
@@ -63,6 +64,10 @@ STATUS_UNSURE = "unsure"
 SEARCH_STATUSES = (STATUS_PROPOSED, STATUS_NONE_CHOSEN, STATUS_NO_CANDIDATES, STATUS_ERROR)
 HUMAN_STATUSES = (STATUS_CONFIRMED, STATUS_REJECTED, STATUS_UNSURE)
 REVIEW_CALLS_ALLOWED = (CALL_PRIMARY, CALL_NOT_PRIMARY, CALL_UNSURE)
+
+# Daily apply runs that may leave a dataset's confirmed paper unmapped before
+# it is given up on. A new call on the dataset starts the count again.
+MAX_APPLY_ATTEMPTS = 5
 
 DDL = f"""
 CREATE TABLE IF NOT EXISTS {REVIEWS_TABLE} (
@@ -96,6 +101,8 @@ CREATE INDEX IF NOT EXISTS idx_primary_paper_reviews_status ON {REVIEWS_TABLE} (
 -- When primary_paper_apply last mapped the dataset after a confirmation.
 ALTER TABLE {REVIEWS_TABLE} ADD COLUMN IF NOT EXISTS applied_at TIMESTAMPTZ;
 ALTER TABLE {REVIEWS_TABLE} ADD COLUMN IF NOT EXISTS applied_run_id TEXT;
+-- Apply runs in a row that left a confirmed paper unmapped (MAX_APPLY_ATTEMPTS).
+ALTER TABLE {REVIEWS_TABLE} ADD COLUMN IF NOT EXISTS apply_attempts INTEGER NOT NULL DEFAULT 0;
 
 CREATE TABLE IF NOT EXISTS {CANDIDATES_TABLE} (
     id SERIAL PRIMARY KEY,
@@ -312,7 +319,21 @@ def save_proposal(
     kept as they are (their search metadata is refreshed); unreviewed
     candidates from an earlier search are replaced. A failed search does not
     touch the candidates or a person's status.
+
+    A person's calls decide the status, as in the review tab
+    (``_status_after_search``): the dataset goes back to waiting only when
+    this search found a paper nobody has called. Who reviewed it, when, and
+    their note are never cleared here.
     """
+    # The review tab takes this lock before it writes a call, so a call made
+    # while the search was running is either seen below or waits for this save.
+    cursor.execute(
+        f"SELECT status FROM {REVIEWS_TABLE} WHERE source = %s AND dataset_id = %s FOR UPDATE",
+        (source, dataset_id),
+    )
+    row = cursor.fetchone()
+    previous_status = row[0] if row else None
+
     status = result["status"]
     if status == STATUS_ERROR:
         cursor.execute(
@@ -366,6 +387,11 @@ def save_proposal(
              cand.get("llm_note"), bool(cand.get("is_llm_choice"))),
         )
     cursor.execute(
+        f"SELECT review_call FROM {CANDIDATES_TABLE} WHERE source = %s AND dataset_id = %s",
+        (source, dataset_id),
+    )
+    status = _status_after_search([r[0] for r in cursor.fetchall()], status, previous_status)
+    cursor.execute(
         f"""
         INSERT INTO {REVIEWS_TABLE}
             (source, dataset_id, status, choice_doi, confidence, reasoning, model, reasoning_effort,
@@ -378,14 +404,35 @@ def save_proposal(
             prompt_version = EXCLUDED.prompt_version, cost_usd = EXCLUDED.cost_usd, usage = EXCLUDED.usage,
             memory = EXCLUDED.memory, warnings = EXCLUDED.warnings, error = NULL, error_kind = NULL,
             dataset_updated_at = EXCLUDED.dataset_updated_at, run_id = EXCLUDED.run_id,
-            searched_at = EXCLUDED.searched_at,
-            reviewed_by = NULL, reviewed_at = NULL, review_note = NULL, updated_at = now()
+            searched_at = EXCLUDED.searched_at, updated_at = now()
         """,
         (source, dataset_id, status, result.get("choice_doi"), result.get("confidence"), result.get("reasoning"),
          model, reasoning_effort, prompt_version, result.get("cost_usd") or 0, Json(result.get("usage")),
          Json(_memory_record(result.get("memory"))), Json(result.get("warnings") or []),
          dataset_updated_at, run_id),
     )
+
+
+def _status_after_search(calls: Iterable[Optional[str]], search_status: str, previous_status: Optional[str]) -> str:
+    """
+    A dataset's status once a search is saved, from the calls on its papers
+    (None = not called). Same rules as the review tab
+    (api/primary_paper_review.review_status):
+
+    * a paper called primary: confirmed;
+    * else a paper called unsure: unsure;
+    * else no paper left uncalled: rejected, when there are papers or a person
+      had already said the dataset has no primary paper;
+    * else what the search said, so a paper nobody has called is looked at.
+    """
+    calls = list(calls)
+    if CALL_PRIMARY in calls:
+        return STATUS_CONFIRMED
+    if CALL_UNSURE in calls:
+        return STATUS_UNSURE
+    if all(calls) and (calls or previous_status == STATUS_REJECTED):
+        return STATUS_REJECTED
+    return search_status
 
 
 def _memory_record(memory: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -471,12 +518,75 @@ def datasets_to_apply(cursor, source: str) -> List[Dict[str, Any]]:
             for ds, dois, reviewers in cursor.fetchall()]
 
 
-def mark_applied(cursor, source: str, dataset_ids: Sequence[str], run_id: str) -> int:
+def unmapped_confirmations(cursor, source: str, dataset_ids: Sequence[str]) -> Dict[str, List[str]]:
+    """
+    After a mapping run: {dataset_id: [doi]} for the confirmed papers of these
+    datasets that are still missing from the paper map and that a later run
+    could add (the archive's API failed, the run stopped early). Papers the
+    resolver refuses for good are left out: its exclusion list, and anything
+    it cannot read as a DOI.
+    """
+    if not dataset_ids or not _review_tables_exist(cursor):
+        return {}
+    from utils.paper_resolution import EXCLUDED_PRIMARY_PAPERS  # heavier import; only needed here
+
+    _, map_table, id_col = SOURCE_TABLES[source]
+    mapped: Dict[str, set] = {}
+    cursor.execute("SELECT to_regclass(%s) IS NOT NULL", (f"public.{map_table}",))
+    if cursor.fetchone()[0]:
+        cursor.execute(f"SELECT {id_col}::text, lower(paper_doi) FROM {map_table} WHERE {id_col}::text = ANY(%s)",
+                       (list(dataset_ids),))
+        for ds, doi in cursor.fetchall():
+            mapped.setdefault(ds, set()).add(doi)
+    cursor.execute(
+        f"""
+        SELECT r.dataset_id, lower(c.doi)
+        FROM {REVIEWS_TABLE} r
+        JOIN {CANDIDATES_TABLE} c ON c.source = r.source AND c.dataset_id = r.dataset_id
+        WHERE r.source = %s AND r.dataset_id = ANY(%s) AND r.status = %s AND c.review_call = %s
+        ORDER BY r.dataset_id, lower(c.doi)
+        """,
+        (source, list(dataset_ids), STATUS_CONFIRMED, CALL_PRIMARY),
+    )
+    out: Dict[str, List[str]] = {}
+    for ds, doi in cursor.fetchall():
+        readable = (normalize_doi(doi) or "").lower()
+        refused = {d.lower() for d in EXCLUDED_PRIMARY_PAPERS.get(ds, {})} if source == "DANDI" else set()
+        if not readable or readable in refused:
+            continue
+        if {doi, readable} & mapped.get(ds, set()):
+            continue
+        out.setdefault(ds, []).append(doi)
+    return out
+
+
+def count_apply_attempt(cursor, source: str, dataset_ids: Sequence[str]) -> List[str]:
+    """
+    Count one more apply run that left these datasets' confirmed paper
+    unmapped. Returns the datasets that have now used up MAX_APPLY_ATTEMPTS;
+    the caller marks those applied so they stop being retried.
+    """
+    if not dataset_ids:
+        return []
+    cursor.execute(
+        f"UPDATE {REVIEWS_TABLE} SET apply_attempts = apply_attempts + 1 "
+        "WHERE source = %s AND dataset_id = ANY(%s) RETURNING dataset_id, apply_attempts",
+        (source, list(dataset_ids)),
+    )
+    return sorted(ds for ds, attempts in cursor.fetchall() if attempts >= MAX_APPLY_ATTEMPTS)
+
+
+def mark_applied(cursor, source: str, dataset_ids: Sequence[str], run_id: str, applied_at: Any = None) -> int:
+    """
+    Stamp these datasets as applied. ``applied_at`` is when the run chose its
+    datasets (default: now). A call made after that moment is newer than the
+    stamp, so ``datasets_to_apply`` picks the dataset up again.
+    """
     if not dataset_ids:
         return 0
     cursor.execute(
-        f"UPDATE {REVIEWS_TABLE} SET applied_at = now(), applied_run_id = %s "
-        "WHERE source = %s AND dataset_id = ANY(%s)",
-        (run_id, source, list(dataset_ids)),
+        f"UPDATE {REVIEWS_TABLE} SET applied_at = COALESCE(%s::timestamptz, now()), applied_run_id = %s, "
+        "apply_attempts = 0 WHERE source = %s AND dataset_id = ANY(%s)",
+        (applied_at, run_id, source, list(dataset_ids)),
     )
     return cursor.rowcount
