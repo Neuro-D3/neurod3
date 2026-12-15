@@ -552,7 +552,7 @@ export function HoverCard({
           id={id}
           role="tooltip"
           className={cx(
-            'absolute top-full z-30 mt-1.5 w-max max-w-[min(22rem,80vw)] rounded-md border border-line-3 bg-panel p-3 text-[13px] font-normal leading-snug text-ink-2 shadow-card',
+            'absolute top-full z-30 mt-1.5 w-max max-w-[min(22rem,80vw)] rounded-md border border-line bg-surface p-3 text-[13px] font-normal leading-snug text-ink-2 shadow-pop',
             align === 'right' ? 'right-0' : 'left-0',
           )}
         >
