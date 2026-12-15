@@ -986,8 +986,10 @@ function DatasetFunnelRows({ entry }: { entry: PaperMappingSourceSummary }) {
   );
   const review = entry.ai_review;
   const byAi = entry.datasets_recovered_by_ai ?? 0;
-  // Only archives the AI search has touched get the AI notes.
-  const showAi = byAi > 0 || (review ? review.waiting + review.searched_no_paper + review.confirmed_not_mapped > 0 : false);
+  // Archives the AI search has touched; elsewhere the hovers say it hasn't run yet.
+  const searched = byAi > 0 || (review ? review.waiting + review.searched_no_paper + review.confirmed_not_mapped > 0 : false);
+  const fromRecords = Math.max(0, mapped - byAi);
+  const swatch = (cls: string) => <span className={`mr-1.5 inline-block h-2 w-3 rounded-sm align-middle ${cls}`} aria-hidden="true" />;
   const junk = Object.entries(entry.junk_reasons || {});
   return (
     <>
@@ -996,9 +998,11 @@ function DatasetFunnelRows({ entry }: { entry: PaperMappingSourceSummary }) {
       <div
         className="col-span-2 flex h-2 overflow-hidden rounded-full bg-line-2"
         role="img"
-        aria-label={`${formatNumber(mapped)} mapped, ${formatNumber(noPaper)} no paper found, ${formatNumber(pending)} pending`}
+        aria-label={`${formatNumber(mapped)} mapped${byAi > 0 ? ` (${formatNumber(byAi)} recovered by AI)` : ''}, ${formatNumber(noPaper)} no paper found, ${formatNumber(pending)} pending`}
       >
-        <div className="bg-reuse" style={{ width: pct(mapped) }} />
+        <div className="bg-reuse" style={{ width: pct(fromRecords) }} />
+        {/* Lighter blue: mapped only through an AI proposal an admin confirmed. */}
+        <div className="bg-reuse-soft" style={{ width: pct(byAi) }} title={`${formatNumber(byAi)} recovered by AI and confirmed by admin`} />
         <div className="bg-bar" style={{ width: pct(noPaper) }} />
         <div className="bg-mention" style={{ width: pct(pending) }} />
       </div>
@@ -1007,26 +1011,25 @@ function DatasetFunnelRows({ entry }: { entry: PaperMappingSourceSummary }) {
         label="Mapped"
         value={withShare(mapped)}
         details={
-          showAi && typeof entry.datasets_from_records === 'number' ? (
-            <>
-              <span className="mb-1.5 block font-medium text-ink">Datasets with a primary paper</span>
-              <HoverRows
-                rows={[
-                  [`From ${entry.source}'s records`, formatNumber(entry.datasets_from_records)],
-                  [AI_RECOVERED, formatNumber(byAi)],
-                ]}
-              />
-            </>
-          ) : undefined
+          <>
+            <span className="mb-1.5 block font-medium text-ink">Datasets with a primary paper</span>
+            <HoverRows
+              rows={[
+                [<>{swatch('bg-reuse')}From {entry.source}'s records</>, formatNumber(fromRecords)],
+                [<>{swatch('bg-reuse-soft')}{AI_RECOVERED}</>, formatNumber(byAi)],
+              ]}
+            />
+            {!searched ? <span className="mt-2 block text-muted">The weekly AI search covers DANDI only so far.</span> : null}
+          </>
         }
-        note={showAi && byAi > 0 ? <AiNote text={`${formatNumber(byAi)} by AI`} to={reviewLink(entry.source, 'confirmed')} title={AI_HELP} /> : null}
+        note={byAi > 0 ? <AiNote text={`${formatNumber(byAi)} by AI`} to={reviewLink(entry.source, 'confirmed')} title={AI_HELP} /> : null}
       />
       <FunnelRow
         dot="bg-bar"
         label="No paper found"
         value={withShare(noPaper)}
         details={
-          showAi && review ? (
+          searched && review ? (
             <>
               <span className="mb-1.5 block font-medium text-ink">Where the AI search stands</span>
               <HoverRows
@@ -1040,10 +1043,16 @@ function DatasetFunnelRows({ entry }: { entry: PaperMappingSourceSummary }) {
                 ]}
               />
             </>
-          ) : undefined
+          ) : (
+            <>
+              <span className="mb-1.5 block font-medium text-ink">Mapping ran; the archive's records name no paper</span>
+              <HoverRows rows={[['Not searched by AI yet', formatNumber(review ? review.not_searched : noPaper)]]} />
+              <span className="mt-2 block text-muted">The weekly AI search covers DANDI only so far.</span>
+            </>
+          )
         }
         note={
-          showAi && review && review.waiting > 0 ? (
+          review && review.waiting > 0 ? (
             <AiNote
               text={`${formatNumber(review.waiting)} to review →`}
               to={reviewLink(entry.source, 'waiting')}
@@ -1057,9 +1066,14 @@ function DatasetFunnelRows({ entry }: { entry: PaperMappingSourceSummary }) {
         label="Pending"
         value={withShare(pending)}
         details={
-          typeof entry.never_published_datasets === 'number' ? (
-            <HoverRows rows={[['Never published (draft only)', formatNumber(entry.never_published_datasets)]]} />
-          ) : undefined
+          <>
+            <span className="block text-ink">Not mapped yet: the mapping DAG hasn't reached these.</span>
+            {typeof entry.never_published_datasets === 'number' ? (
+              <span className="mt-2 block">
+                <HoverRows rows={[['Never published (draft only)', formatNumber(entry.never_published_datasets)]]} />
+              </span>
+            ) : null}
+          </>
         }
       />
       <FunnelRow
@@ -1067,12 +1081,14 @@ function DatasetFunnelRows({ entry }: { entry: PaperMappingSourceSummary }) {
         tone="text-danger-ink"
         value={formatNumber(entry.junk_datasets)}
         details={
-          junk.length ? (
-            <>
-              <span className="mb-1.5 block font-medium text-ink">Test, placeholder and empty uploads, hidden from the dataset list</span>
+          <>
+            <span className="mb-1.5 block font-medium text-ink">Test, placeholder and empty uploads, hidden from the dataset list</span>
+            {junk.length ? (
               <HoverRows rows={junk.map(([reason, n]) => [reason.replace(/_/g, ' ').replace(/:/g, ': '), formatNumber(n)])} />
-            </>
-          ) : undefined
+            ) : (
+              <span className="text-muted">None found in this archive.</span>
+            )}
+          </>
         }
       />
     </>
