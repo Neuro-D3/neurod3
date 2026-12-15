@@ -68,7 +68,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=_DEFAULT_ORIGINS + _extra_origins,
     allow_credentials=True,
-    allow_methods=["GET", "OPTIONS"],
+    allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "Accept"],
 )
 
@@ -103,6 +103,15 @@ def get_db_connection():
         yield conn
     finally:
         conn.close()
+
+
+# Reviewer-only routes: GitHub sign-in and the primary-paper review tab.
+import auth as _auth  # noqa: E402
+import primary_paper_review as _primary_paper_review  # noqa: E402
+
+_primary_paper_review.connect = get_db_connection
+app.include_router(_auth.router)
+app.include_router(_primary_paper_review.router)
 
 
 def _validate_paper_mapping_source(source: Optional[str]) -> Optional[str]:

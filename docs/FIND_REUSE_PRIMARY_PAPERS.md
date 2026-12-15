@@ -201,3 +201,58 @@ reviewer's calls:
   in one run and Siegle 2021, the paper for 000021, in another).
 - Cost $0.41 for the 163 datasets (about $0.0025 each); 21 minutes at 8 at a
   time.
+
+## Reviewing the proposals (Paper Mapping → "Primary paper review")
+
+The review tab is a sub-tab of the Paper Mapping dashboard
+(`/paper-mapping?tab=review`). All of it sits behind GitHub sign-in: nothing
+is shown or fetched until the API accepts the reviewer.
+
+- **List:** datasets by status (to review, no pick, unsure, confirmed, no
+  primary paper, search failed), with the model's pick, its confidence and how
+  the pick was found (the linkage).
+- **Detail:** the dataset (people, date, description, DANDI link), the model's
+  reasoning, and every candidate with its title, authors, venue, DOI link,
+  linkage and the evidence behind it, the model's verdict and note, and the
+  abstract.
+- **Calls:** Primary / Not primary / Unsure per paper, with an optional note;
+  clicking a call again clears it. "Add as primary" takes a DOI the search
+  missed. "None of these" calls every uncalled paper not primary.
+- **Dataset status from the calls:** any paper called primary → confirmed;
+  else any unsure → unsure; every paper called not primary → no primary paper;
+  otherwise it stays as the search left it.
+
+### Sign-in
+
+GitHub OAuth, run by the API (`api/auth.py`, no extra packages). After GitHub
+sign-in the API checks the login against `REVIEW_ALLOWED_GITHUB_USERS` and
+sends the browser back with a signed 12-hour session token in the URL
+fragment; the frontend sends it as a bearer token. The allowlist is checked
+on every request, so removing a login takes effect at once. Reviewer
+endpoints: `/api/reviews/primary-papers/...` (`api/primary_paper_review.py`).
+
+API settings: `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `AUTH_SECRET`,
+`REVIEW_ALLOWED_GITHUB_USERS`, `API_PUBLIC_URL` (for the callback URL),
+`FRONTEND_URL`. Locally they come from `.env` (see `.env.example`);
+`AUTH_DEV_LOGIN_USER` adds a no-GitHub sign-in for local work only.
+
+A GitHub OAuth app allows one callback URL, so local and staging each need
+their own app. Callback: `<API_PUBLIC_URL>/api/auth/github/callback`.
+
+### From a confirmation to citations (`primary_paper_apply` DAG)
+
+The DANDI resolver (`utils/paper_resolution.py`) adds the papers a reviewer
+called primary in the tab (doi_source `primary_paper_review`), next to
+find_reuse's confirmed list. A not_primary call in the tab also overrides
+that list. The exclusion list still wins over both.
+
+The daily mapping run only maps new datasets, so `primary_paper_apply`
+(daily 07:00 UTC, paused at creation) finds confirmed datasets whose confirmed
+paper is not in `dandi_paper_map` yet, runs `dandi_paper_mapping` on exactly
+those, stamps `applied_at` (so a paper the resolver cannot use isn't retried
+daily; confirming again retries it), and then, with `classify` on, runs
+`paper_reuse_classification` on the same datasets (`max_edges_per_run`, 500
+by default).
+
+DANDI only for now: the other archives' resolvers don't read the review
+table.

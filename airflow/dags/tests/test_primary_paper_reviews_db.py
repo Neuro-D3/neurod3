@@ -174,3 +174,43 @@ def test_a_person_s_call_beats_a_known_call(cur):
     R.seed_find_reuse_review(cur)
     cur.execute("SELECT review_call, reviewed_by FROM primary_paper_candidates WHERE dataset_id = '000028'")
     assert cur.fetchone() == ("primary", "nate")
+
+
+def _call(cur, ds, doi, call, who="naterose"):
+    cur.execute(f"UPDATE {R.CANDIDATES_TABLE} SET review_call = %s, reviewed_by = %s, reviewed_at = now() "
+                "WHERE source = 'DANDI' AND dataset_id = %s AND doi = %s", (call, who, ds, doi))
+    status = "confirmed" if call == "primary" else "rejected"
+    cur.execute(f"UPDATE {R.REVIEWS_TABLE} SET status = %s, reviewed_by = %s, reviewed_at = now() "
+                "WHERE source = 'DANDI' AND dataset_id = %s", (status, who, ds))
+
+
+def test_reviewed_paper_calls_for_the_resolver(cur):
+    _save(cur, "000001", _result())
+    _call(cur, "000001", "10.1/a", "primary")
+    _call(cur, "000001", "10.1/b", "not_primary")
+    _save(cur, "000003", _result())
+    _call(cur, "000003", "10.1/a", "unsure")
+    calls = R.reviewed_paper_calls(cur, "DANDI", ["000001", "000003", "000099"])
+    assert calls == {"000001": {"primary": {"10.1/a"}, "not_primary": {"10.1/b"}}}
+    assert R.reviewed_paper_calls(cur, "DANDI", []) == {}
+
+
+def test_datasets_to_apply_and_mark_applied(cur):
+    cur.execute("CREATE TABLE dandi_paper_map (id SERIAL, dandi_id TEXT, paper_doi TEXT)")
+    _save(cur, "000001", _result())
+    _call(cur, "000001", "10.1/a", "primary")
+    _save(cur, "000003", _result())
+    _call(cur, "000003", "10.1/a", "primary")
+    cur.execute("INSERT INTO dandi_paper_map (dandi_id, paper_doi) VALUES ('000003', '10.1/A')")  # already mapped
+    todo = R.datasets_to_apply(cur, "DANDI")
+    assert todo == [{"dataset_id": "000001", "dois": ["10.1/a"], "reviewers": ["naterose"]}]
+    assert R.mark_applied(cur, "DANDI", ["000001"], "run9") == 1
+    assert R.datasets_to_apply(cur, "DANDI") == []  # applied; the paper never reached the map
+    _call(cur, "000001", "10.1/a", "primary")  # confirmed again later: retried
+    assert [r["dataset_id"] for r in R.datasets_to_apply(cur, "DANDI")] == ["000001"]
+
+
+def test_review_helpers_without_tables(cur):
+    cur.execute(f"DROP TABLE {R.CANDIDATES_TABLE}")
+    assert R.reviewed_paper_calls(cur, "DANDI", ["000001"]) == {}
+    assert R.datasets_to_apply(cur, "DANDI") == []

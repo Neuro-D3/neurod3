@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { Skeleton, Spinner } from '../components/Loading';
-import { Button, Eyebrow, INPUT_CLASS } from '../components/ui';
+import { Button, Eyebrow, INPUT_CLASS, Tab, Tabs } from '../components/ui';
+import PrimaryPaperReview from './PrimaryPaperReview';
 import { formatDay } from '../utils/reuseMetrics';
 import {
   ARCHIVE_SOURCES,
@@ -70,6 +71,9 @@ function truncate(text?: string | null, max = 160): string {
 const PAGE_SIZE = 20;
 
 export default function PaperMappingDashboard() {
+  // ?tab=review opens the reviewer-only primary-paper review tab.
+  const [searchParams] = useSearchParams();
+  const tab = searchParams.get('tab') === 'review' ? 'review' : 'mapping';
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
   const [search, setSearch] = useState('');
   const [classificationBucketFilter, setClassificationBucketFilter] = useState<string | null>(null);
@@ -257,6 +261,26 @@ export default function PaperMappingDashboard() {
         </div>
       </section>
 
+      {/* Sub-tabs: the mapping itself, and the reviewer-only primary-paper review. */}
+      <div className="border-b border-line bg-surface">
+        <div className="mx-auto max-w-[1440px] px-4 sm:px-6 lg:px-8">
+          <Tabs label="Paper mapping views">
+            <Tab to="/paper-mapping" active={tab === 'mapping'}>
+              Mapping
+            </Tab>
+            <Tab to="/paper-mapping?tab=review" active={tab === 'review'}>
+              Primary paper review
+            </Tab>
+          </Tabs>
+        </div>
+      </div>
+
+      {tab === 'review' ? (
+        <div className="mx-auto max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8">
+          <PrimaryPaperReview />
+        </div>
+      ) : (
+      <>
       {/* Filter band */}
       <div className="border-b border-line bg-surface md:sticky md:top-[var(--masthead-h)] md:z-30">
         <div className="mx-auto flex max-w-[1440px] flex-wrap items-center gap-x-5 gap-y-2.5 px-4 py-2.5 sm:px-6 lg:px-8">
@@ -762,6 +786,8 @@ export default function PaperMappingDashboard() {
         </aside>
         ) : null}
       </div>
+      </>
+      )}
     </div>
   );
 }

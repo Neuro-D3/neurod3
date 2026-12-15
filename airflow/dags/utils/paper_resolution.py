@@ -55,6 +55,10 @@ PRIMARY_PAPER_RELATIONS = {
 # primary paper is read as a candidate reuse of the dataset, so a background
 # review linked as a primary paper pulls in hundreds of unrelated papers.
 # dandiset -> {doi: reason}.
+# doi_source of a paper a reviewer confirmed in the review tab
+# (primary_paper_candidates.review_call = 'primary').
+REVIEW_TAB_SOURCE = "primary_paper_review"
+
 EXCLUDED_PRIMARY_PAPERS: Dict[str, Dict[str, str]] = {
     "000336": {
         "10.1016/j.tins.2012.11.006": "background review (Larkum 2013), linked as Describes",
@@ -176,6 +180,7 @@ def resolve_papers_for_dandiset(
     min_interval_seconds: float = 0.2,
     max_retries: int = 6,
     backoff_seconds: float = 2.0,
+    reviewed_calls: Optional[Dict[str, Set[str]]] = None,
 ) -> PaperResolutionResult:
     """
     Resolve paper DOIs + metadata for a single dandiset.
@@ -183,7 +188,10 @@ def resolve_papers_for_dandiset(
     Sources:
     - DANDI version metadata `relatedResource`
     - DANDI version metadata `description` (and fallback to DB description passed in)
-    - papers a reviewer confirmed for the dandiset (utils/confirmed_primary_papers.py)
+    - papers a reviewer confirmed for the dandiset: utils/confirmed_primary_papers.py
+      and the review tab's calls (`reviewed_calls`, from
+      utils.primary_paper_reviews.reviewed_paper_calls: {"primary": {doi},
+      "not_primary": {doi}}). A not_primary call there overrides the file.
 
     EXCLUDED_PRIMARY_PAPERS are left out whatever the source.
     """
@@ -290,17 +298,22 @@ def resolve_papers_for_dandiset(
             }
         )
 
-    # 3) papers a reviewer confirmed for this dandiset (utils/confirmed_primary_papers.py)
-    for doi in CONFIRMED_PRIMARY_PAPERS.get(dandiset_id, {}):
+    # 3) papers a reviewer confirmed for this dandiset: the find_reuse review file
+    #    (utils/confirmed_primary_papers.py), then the review tab's calls.
+    reviewed_calls = reviewed_calls or {}
+    rejected = {d.lower() for d in reviewed_calls.get("not_primary", ())}
+    confirmed = [(d, CONFIRMED_SOURCE) for d in CONFIRMED_PRIMARY_PAPERS.get(dandiset_id, {})]
+    confirmed += [(d, REVIEW_TAB_SOURCE) for d in sorted(reviewed_calls.get("primary", ()))]
+    for doi, confirmed_source in confirmed:
         doi = normalize_doi(doi)
-        if not doi or doi.lower() in seen:
+        if not doi or doi.lower() in seen or doi.lower() in rejected:
             continue
         seen.add(doi.lower())
         papers.append(
             {
                 "doi": doi,
                 "relation_type": CONFIRMED_RELATION,
-                "source": CONFIRMED_SOURCE,
+                "source": confirmed_source,
                 "resource_type": None,
                 "name": None,
                 "url": f"https://doi.org/{doi}",

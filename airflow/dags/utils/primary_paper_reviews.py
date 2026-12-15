@@ -93,6 +93,9 @@ CREATE TABLE IF NOT EXISTS {REVIEWS_TABLE} (
     UNIQUE (source, dataset_id)
 );
 CREATE INDEX IF NOT EXISTS idx_primary_paper_reviews_status ON {REVIEWS_TABLE} (status);
+-- When primary_paper_apply last mapped the dataset after a confirmation.
+ALTER TABLE {REVIEWS_TABLE} ADD COLUMN IF NOT EXISTS applied_at TIMESTAMPTZ;
+ALTER TABLE {REVIEWS_TABLE} ADD COLUMN IF NOT EXISTS applied_run_id TEXT;
 
 CREATE TABLE IF NOT EXISTS {CANDIDATES_TABLE} (
     id SERIAL PRIMARY KEY,
@@ -405,3 +408,75 @@ def record_run(cursor, run: Dict[str, Any]) -> None:
         """,
         {**run, "by_status": Json(run.get("by_status") or {}), "telemetry": Json(run.get("telemetry") or {})},
     )
+
+
+# ───────────────────── Confirmations into the mapping ─────────────────────
+
+
+def _review_tables_exist(cursor) -> bool:
+    cursor.execute("SELECT to_regclass(%s) IS NOT NULL AND to_regclass(%s) IS NOT NULL",
+                   (f"public.{REVIEWS_TABLE}", f"public.{CANDIDATES_TABLE}"))
+    row = cursor.fetchone()
+    return bool(row and row[0])
+
+
+def reviewed_paper_calls(cursor, source: str, dataset_ids: Sequence[str]) -> Dict[str, Dict[str, set]]:
+    """
+    A person's primary / not_primary calls per dataset, for the resolver:
+    {dataset_id: {"primary": {doi}, "not_primary": {doi}}}. Unsure calls and
+    uncalled papers are left out. Empty when the review tables don't exist.
+    """
+    if not dataset_ids or not _review_tables_exist(cursor):
+        return {}
+    cursor.execute(
+        f"""
+        SELECT dataset_id, lower(doi), review_call FROM {CANDIDATES_TABLE}
+        WHERE source = %s AND dataset_id = ANY(%s) AND review_call IN (%s, %s)
+        """,
+        (source, list(dataset_ids), CALL_PRIMARY, CALL_NOT_PRIMARY),
+    )
+    out: Dict[str, Dict[str, set]] = {}
+    for ds, doi, call in cursor.fetchall():
+        out.setdefault(str(ds), {CALL_PRIMARY: set(), CALL_NOT_PRIMARY: set()})[call].add(doi)
+    return out
+
+
+def datasets_to_apply(cursor, source: str) -> List[Dict[str, Any]]:
+    """
+    Confirmed datasets whose confirmed paper is not in the paper map yet and
+    that were confirmed since they were last applied. Each: dataset_id, the
+    missing DOIs and who confirmed them.
+    """
+    if not _review_tables_exist(cursor):
+        return []
+    _, map_table, id_col = SOURCE_TABLES[source]
+    cursor.execute("SELECT to_regclass(%s) IS NOT NULL", (f"public.{map_table}",))
+    map_exists = bool(cursor.fetchone()[0])
+    in_map = (f"EXISTS (SELECT 1 FROM {map_table} m WHERE m.{id_col} = c.dataset_id "
+              f"AND lower(m.paper_doi) = lower(c.doi))") if map_exists else "FALSE"
+    cursor.execute(
+        f"""
+        SELECT r.dataset_id, array_agg(lower(c.doi) ORDER BY lower(c.doi)) AS dois,
+               array_agg(DISTINCT c.reviewed_by) AS reviewers
+        FROM {REVIEWS_TABLE} r
+        JOIN {CANDIDATES_TABLE} c ON c.source = r.source AND c.dataset_id = r.dataset_id
+        WHERE r.source = %s AND r.status = %s AND c.review_call = %s AND NOT {in_map}
+          AND (r.applied_at IS NULL OR r.applied_at < COALESCE(r.reviewed_at, r.updated_at))
+        GROUP BY r.dataset_id
+        ORDER BY r.dataset_id
+        """,
+        (source, STATUS_CONFIRMED, CALL_PRIMARY),
+    )
+    return [{"dataset_id": ds, "dois": list(dois), "reviewers": [r for r in reviewers if r]}
+            for ds, dois, reviewers in cursor.fetchall()]
+
+
+def mark_applied(cursor, source: str, dataset_ids: Sequence[str], run_id: str) -> int:
+    if not dataset_ids:
+        return 0
+    cursor.execute(
+        f"UPDATE {REVIEWS_TABLE} SET applied_at = now(), applied_run_id = %s "
+        "WHERE source = %s AND dataset_id = ANY(%s)",
+        (run_id, source, list(dataset_ids)),
+    )
+    return cursor.rowcount

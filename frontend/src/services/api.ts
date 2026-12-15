@@ -18,7 +18,7 @@ function inferApiBaseUrl(): string {
   return 'http://localhost:8000';
 }
 
-const API_BASE_URL = inferApiBaseUrl();
+export const API_BASE_URL = inferApiBaseUrl();
 
 /** The archives in the order every page lists them: filters, count tiles, intros and the footer. */
 export const ARCHIVE_SOURCES = ['DANDI', 'OpenNeuro', 'CRCNS', 'SPARC'] as const;

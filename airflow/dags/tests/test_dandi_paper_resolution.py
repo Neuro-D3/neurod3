@@ -98,3 +98,31 @@ def test_confirmed_list_is_well_formed():
     for ds, papers in CONFIRMED_PRIMARY_PAPERS.items():
         assert ds.isdigit() and len(ds) == 6
         assert all(doi.startswith("10.") and isinstance(note, str) for doi, note in papers.items())
+
+
+def _resolve_with_calls(monkeypatch, dandiset_id, reviewed_calls):
+    monkeypatch.setattr(R, "_get_dandiset_version_metadata", lambda *a, **k: {"relatedResource": []})
+    monkeypatch.setattr(R, "resolve_crossref_metadata", lambda *a, **k: {})
+    monkeypatch.setattr(R, "resolve_openalex_work", lambda *a, **k: {})
+    monkeypatch.setattr(R, "resolve_zenodo_metadata", lambda *a, **k: {})
+    result = R.resolve_papers_for_dandiset(dandiset_id=dandiset_id, dandiset_title=None, dandiset_description=None,
+                                           dandiset_version="draft", reviewed_calls=reviewed_calls)
+    return [(p["doi"], p["source"]) for p in result.papers]
+
+
+def test_review_tab_confirmations_become_primary_papers(monkeypatch):
+    assert _resolve_with_calls(monkeypatch, "000999", {"primary": {"10.7554/elife.12345"}}) == [
+        ("10.7554/elife.12345", R.REVIEW_TAB_SOURCE)]
+
+
+def test_review_tab_rejection_overrides_the_find_reuse_file(monkeypatch):
+    # 000020 is confirmed in utils/confirmed_primary_papers.py.
+    file_doi = next(iter(R.CONFIRMED_PRIMARY_PAPERS["000020"]))
+    assert _resolve_with_calls(monkeypatch, "000020", None) == [(file_doi, R.CONFIRMED_SOURCE)]
+    assert _resolve_with_calls(monkeypatch, "000020", {"not_primary": {file_doi.lower()}}) == []
+
+
+def test_review_tab_cannot_add_an_excluded_paper(monkeypatch):
+    ds, papers = next(iter(R.EXCLUDED_PRIMARY_PAPERS.items()))
+    excluded = next(iter(papers))
+    assert _resolve_with_calls(monkeypatch, ds, {"primary": {excluded.lower()}}) == []
