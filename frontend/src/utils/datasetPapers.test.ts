@@ -158,3 +158,19 @@ describe('buildToolPaperList', () => {
     expect(byDoi.tool).toBe('10.1/b');
   });
 });
+
+describe('buildPaperList provenance', () => {
+  const paper = (doi: string, source: string, extra: Record<string, unknown> = {}) =>
+    ({ paper_doi: doi, work_key: 'w1', work_doi: '10.1/pub', doi_source: source, citing_papers_count: 0, ...extra }) as any;
+
+  it('marks a paper only an AI review found', () => {
+    const [p] = buildPaperList([paper('10.1/pub', 'primary_paper_review', { review_confirmation: { reviewed_by: 'nate' } })], []);
+    expect(p.provenance?.aiFound).toBe(true);
+    expect(p.provenance?.text).toContain('confirmed by nate');
+  });
+
+  it('a paper the pipeline also found (another version) is not AI-found', () => {
+    const [p] = buildPaperList([paper('10.1/pub', 'find_reuse_review'), paper('10.1101/pre', 'relatedResource')], []);
+    expect(p.provenance?.aiFound).toBe(false);
+  });
+});

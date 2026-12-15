@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Skeleton, Spinner } from '../components/Loading';
-import { Button, Eyebrow, INPUT_CLASS, Tab, Tabs } from '../components/ui';
+import { AiFoundTag, Button, Eyebrow, INPUT_CLASS, Tab, Tabs } from '../components/ui';
+import { paperProvenance } from '../utils/paperProvenance';
 import PrimaryPaperReview from './PrimaryPaperReview';
 import { formatDay } from '../utils/reuseMetrics';
 import {
@@ -658,6 +659,11 @@ export default function PaperMappingDashboard() {
                           <div className="flex flex-wrap items-start justify-between gap-2">
                             <div>
                               <div className="font-medium text-ink">{paper.paper_title || paper.paper_doi}</div>
+                              {paperProvenance(paper.doi_source, paper.review_confirmation).aiFound && (
+                                <div className="mt-1">
+                                  <AiFoundTag title={paperProvenance(paper.doi_source, paper.review_confirmation).text} />
+                                </div>
+                              )}
                               <div className="mt-1 font-mono text-xs text-muted">{paper.paper_doi}</div>
                             </div>
                             <span className="rounded bg-neither-tint px-2 py-1 text-xs font-bold text-neither-ink">

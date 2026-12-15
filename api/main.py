@@ -148,6 +148,46 @@ _TITLE_MARKUP_TAG = re.compile(
 _PAPER_TITLE_KEYS: Tuple[str, ...] = ("paper_title", "primary_paper_title", "citing_paper_title", "title")
 
 
+# doi_source values of primary papers an AI proposed and a person confirmed:
+# find_reuse's review (Ben's team) and our review tab. Everything else comes
+# from the archive's own metadata or a title search.
+REVIEWED_PRIMARY_SOURCES = {"find_reuse_review", "primary_paper_review"}
+
+
+def _attach_review_confirmations(cursor, source: str, dataset_id: str, papers: List[Dict[str, Any]]) -> None:
+    """
+    Add `review_confirmation` ({reviewed_by, reviewed_at, found_by}) to each
+    primary paper a person called primary in primary_paper_candidates, so the
+    page can say who confirmed an AI-found paper and when. No-op when the
+    review table doesn't exist.
+    """
+    if not papers or not any(p.get("doi_source") in REVIEWED_PRIMARY_SOURCES for p in papers):
+        return
+    cursor.execute("SELECT to_regclass('public.primary_paper_candidates') IS NOT NULL AS ok")
+    row = cursor.fetchone()
+    if not (row and (row["ok"] if isinstance(row, dict) else row[0])):
+        return
+    cursor.execute(
+        """
+        SELECT lower(doi) AS doi, reviewed_by, reviewed_at, found_by
+        FROM primary_paper_candidates
+        WHERE source = %s AND dataset_id = %s AND review_call = 'primary'
+        """,
+        (source, dataset_id),
+    )
+    calls = {}
+    for r in cursor.fetchall():
+        r = dict(r)
+        at = r.get("reviewed_at")
+        calls[r["doi"]] = {"reviewed_by": r.get("reviewed_by"),
+                           "reviewed_at": at.isoformat() if hasattr(at, "isoformat") else at,
+                           "found_by": list(r.get("found_by") or [])}
+    for p in papers:
+        conf = calls.get(str(p.get("paper_doi") or "").lower())
+        if conf:
+            p["review_confirmation"] = conf
+
+
 def _clean_title(title: Any) -> Any:
     """A paper title without markup: entities decoded, known inline tags dropped (text kept)."""
     if not isinstance(title, str):
@@ -1664,6 +1704,7 @@ async def get_dataset_detail(source: str, dataset_id: str):
                         _clean_paper_titles([dict(r) for r in cursor.fetchall()]),
                         doi_key="paper_doi", work_key="work_key", date_key="publication_date",
                     )
+                    _attach_review_confirmations(cursor, source, dataset_id, primary_papers)
 
                     # What the site shows per primary paper: the works citing any
                     # version of it, so a paper citing both a preprint and its
@@ -2285,6 +2326,7 @@ async def get_paper_mapping_dataset_detail(source: str, dataset_id: str):
                 """
                 cursor.execute(primary_papers_query, [source, dataset_id, source, dataset_id, source, dataset_id])
                 primary_papers = _clean_paper_titles([dict(row) for row in cursor.fetchall()])
+                _attach_review_confirmations(cursor, source, dataset_id, primary_papers)
 
                 c_text_status = (
                     "p_citing.text_status AS citing_text_status,"

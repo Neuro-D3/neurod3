@@ -6,7 +6,7 @@ import { PAPER_LABELS, PAPER_LABEL_HELP, PAPER_LABEL_TEXT, countByLabel } from '
 import type { DatasetPaperItem, PaperLabel, ToolPaperItem } from '../utils/datasetPapers';
 import { doiUrl } from '../utils/doi';
 import { formatMonthYear, plural } from '../utils/reuseMetrics';
-import { Button, Card, CardTitle, Chip, Tag, cx } from './ui';
+import { AiFoundMark, AiFoundTag, Button, Card, CardTitle, Chip, Tag, cx } from './ui';
 import type { TagTone } from './ui';
 
 const COUNTRY_NAMES: Record<string, string> = {
@@ -99,6 +99,7 @@ function PaperRow({ paper, lab }: { paper: DatasetPaperItem; lab?: boolean }) {
           <Tag tone={LABEL_TONE[paper.label]} title={PAPER_LABEL_HELP[paper.label]}>
             {PAPER_LABEL_TEXT[paper.label]}
           </Tag>
+          {paper.provenance?.aiFound && <AiFoundTag title={paper.provenance.text} />}
           {paper.isPreprint && (
             <Tag tone="neutral" title="Not published in a journal yet, as far as we know">
               Preprint
@@ -122,14 +123,17 @@ function PaperRow({ paper, lab }: { paper: DatasetPaperItem; lab?: boolean }) {
         </span>
       </div>
 
-      <a
-        href={doiUrl(paper.doi)}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="mt-1.5 line-clamp-2 block text-[14px] font-bold leading-snug"
-      >
-        {paper.title || paper.doi}
-      </a>
+      <div className="mt-1.5">
+        <a
+          href={doiUrl(paper.doi)}
+          target="_blank"
+          rel="noopener noreferrer"
+          title={paper.label === 'PRIMARY' && paper.provenance && !paper.provenance.aiFound ? paper.provenance.text : undefined}
+          className="line-clamp-2 block text-[14px] font-bold leading-snug"
+        >
+          {paper.title || paper.doi}
+        </a>
+      </div>
       <p className="m-0 mt-0.5 text-xs text-muted">
         {formatAuthors(paper.authors)}
         {paper.journal && <> &middot; <em>{paper.journal}</em></>}
@@ -369,6 +373,14 @@ export function DatasetPaperList({
             </p>
           ))}
         </>
+      )}
+
+      {items.some((p) => p.provenance?.aiFound) && (
+        <p className="m-0 flex items-center gap-1.5 text-xs text-muted">
+          <AiFoundMark title="AI-found, confirmed by a person" />
+          AI-found: a primary paper an AI proposed and a person confirmed; hover the tag for who and when. The others
+          come from the archive's own records.
+        </p>
       )}
 
       {/* Tool papers sit apart at the foot, collapsed: they are not the dataset's papers and count toward nothing. */}

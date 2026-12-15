@@ -468,3 +468,31 @@ export function ExternalIcon({ className }: { className?: string }) {
     </svg>
   );
 }
+
+/**
+ * Sparkle mark for a primary paper an AI proposed and a person confirmed. The
+ * tooltip (and screen-reader label) says who found it and who confirmed it.
+ */
+export function AiFoundMark({ title, className }: { title: string; className?: string }) {
+  return (
+    <span role="img" aria-label={title} title={title} className={cx('inline-flex shrink-0 text-[#ea6733]', className)}>
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <path d="M12 2l1.9 5.6L19.5 9.5l-5.6 1.9L12 17l-1.9-5.6L4.5 9.5l5.6-1.9z" />
+        <path d="M19 14l.9 2.6 2.6.9-2.6.9L19 21l-.9-2.6-2.6-.9 2.6-.9z" />
+      </svg>
+    </span>
+  );
+}
+
+/** "AI-found" chip: the sparkle plus a word, for a primary paper an AI proposed and a person confirmed. */
+export function AiFoundTag({ title }: { title: string }) {
+  return (
+    <span
+      title={title}
+      className="inline-flex h-[22px] items-center gap-1 rounded border border-[#ea6733]/60 px-[6px] text-xs font-bold leading-none text-ink-2"
+    >
+      <AiFoundMark title={title} />
+      AI-found
+    </span>
+  );
+}

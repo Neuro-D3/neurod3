@@ -2,6 +2,8 @@
  * API service for fetching neuroscience datasets from the backend.
  */
 
+import type { ReviewConfirmation } from '../utils/paperProvenance';
+
 function inferApiBaseUrl(): string {
   // Preferred: explicit env var (CI / custom deployments)
   const envUrl = process.env.REACT_APP_API_URL;
@@ -133,6 +135,8 @@ export interface PaperMappingPrimaryPaper {
   paper_doi: string;
   doi_source?: string | null;
   relation_type?: string | null;
+  /** Who confirmed an AI-found paper, and when (primary_paper_candidates). */
+  review_confirmation?: ReviewConfirmation | null;
   resolved_at?: string | null;
   run_id?: string | null;
   paper_title?: string | null;
@@ -234,6 +238,8 @@ export interface DatasetDetailPaper {
   paper_doi: string;
   doi_source?: string | null;
   relation_type?: string | null;
+  /** Who confirmed an AI-found paper, and when (primary_paper_candidates). */
+  review_confirmation?: ReviewConfirmation | null;
   paper_title?: string | null;
   authors?: string[] | null;
   openalex_id?: string | null;
