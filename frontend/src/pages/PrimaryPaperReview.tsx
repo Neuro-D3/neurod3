@@ -268,18 +268,27 @@ function SignInCard({ config, message, onDevLogin }: { config: AuthConfig | null
 
 /* ───────────────────────── Page ───────────────────────── */
 
+/** The page's content width, as on the Paper Mapping and dataset pages. */
+const PAGE_CLASS = 'mx-auto max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8';
+
 export default function PrimaryPaperReview() {
   const { state, signOut, signInDev } = useReviewer();
 
   if (state.kind === 'checking') {
     return (
-      <div className="flex items-center gap-2 py-10 text-sm text-muted">
-        <Spinner /> Checking sign-in…
+      <div className={PAGE_CLASS}>
+        <div className="flex items-center gap-2 py-10 text-sm text-muted">
+          <Spinner /> Checking sign-in…
+        </div>
       </div>
     );
   }
   if (state.kind === 'signed_out') {
-    return <SignInCard config={state.config} message={state.message} onDevLogin={() => signInDev().catch(() => undefined)} />;
+    return (
+      <div className={PAGE_CLASS}>
+        <SignInCard config={state.config} message={state.message} onDevLogin={() => signInDev().catch(() => undefined)} />
+      </div>
+    );
   }
   return <ReviewWorkspace login={state.login} onSignOut={signOut} />;
 }
@@ -334,54 +343,81 @@ function ReviewWorkspace({ login, onSignOut }: { login: string; onSignOut: () =>
   const onChanged = useCallback(() => setReloadKey((k) => k + 1), []);
   const pages = Math.max(1, Math.ceil((list?.total ?? 0) / PAGE_SIZE));
 
+  const archiveCount = (a: string) =>
+    a === 'all' ? Object.values(archiveCounts).reduce((x, y) => x + y, 0) : archiveCounts[a] ?? 0;
+  const SELECT_CLASS = cx(INPUT_CLASS, 'h-9 w-full min-w-0 text-[13px] md:h-8 md:w-auto');
+
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Archive">
-        <span className="mr-1 text-[11px] font-bold uppercase tracking-[0.08em] text-muted">Archive</span>
-        {['all', ...ARCHIVES].map((a) => (
-          <Button
-            key={a}
-            size="sm"
-            variant={archive === a ? 'primary' : 'ghost'}
-            aria-pressed={archive === a}
-            onClick={() => {
-              setArchive(a);
-              setSelected(null);
-            }}
-          >
-            {a === 'all' ? 'All' : a}
-            <span className="tabular-nums opacity-70">
-              {a === 'all' ? Object.values(archiveCounts).reduce((x, y) => x + y, 0) || '' : archiveCounts[a] ?? ''}
-            </span>
-          </Button>
-        ))}
-      </div>
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Review status">
-          {FILTERS.map((f) => (
-            <Button key={f.key} size="sm" variant={filter === f.key ? 'primary' : 'ghost'} aria-pressed={filter === f.key} onClick={() => setFilter(f.key)}>
-              {f.label}
-              <span className="tabular-nums opacity-70">{list ? countFor(f) : ''}</span>
-            </Button>
-          ))}
+    <>
+      {/* Filter band: the same band as the dataset page (sticky under the masthead from md up). */}
+      <div className="border-b border-line bg-surface md:sticky md:top-[var(--masthead-h)] md:z-30">
+        <div className="mx-auto grid max-w-[1440px] grid-cols-2 gap-x-3 gap-y-3 px-4 py-3 sm:px-6 md:flex md:flex-wrap md:items-center md:gap-x-5 md:gap-y-2.5 md:py-2.5 lg:px-8">
+          <div className="col-span-2 flex min-w-0 flex-col gap-1.5 md:flex-row md:items-center" role="group" aria-label="Archive">
+            <Eyebrow className="mr-0.5">Archive</Eyebrow>
+            <div className="flex overflow-hidden rounded-[5px] border border-line md:flex-wrap md:gap-1.5 md:overflow-visible md:rounded-none md:border-0">
+              {['all', ...ARCHIVES].map((a) => (
+                <Button
+                  key={a}
+                  size="sm"
+                  variant={archive === a ? 'primary' : 'ghost'}
+                  aria-pressed={archive === a}
+                  onClick={() => {
+                    setArchive(a);
+                    setSelected(null);
+                  }}
+                  className="min-w-0 grow max-md:!h-9 max-md:!rounded-none max-md:!border-0 max-md:!px-1.5 max-md:[&:not(:first-child)]:!border-l max-md:[&:not(:first-child)]:!border-line"
+                >
+                  {a === 'all' ? 'All' : a}
+                  {/* Counts don't fit the phone's segmented control. */}
+                  <span className="hidden tabular-nums opacity-70 md:inline">{Object.keys(archiveCounts).length ? archiveCount(a) : ''}</span>
+                </Button>
+              ))}
+            </div>
+          </div>
+
+          <label className="flex min-w-0 flex-col gap-1.5 md:flex-row md:items-center">
+            <Eyebrow className="mr-0.5">Status</Eyebrow>
+            <select value={filter} onChange={(e) => setFilter(e.target.value)} aria-label="Review status" className={SELECT_CLASS}>
+              {FILTERS.map((f) => (
+                <option key={f.key} value={f.key}>
+                  {f.label}
+                  {list ? ` (${countFor(f)})` : ''}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="flex min-w-0 flex-col gap-1.5 md:flex-row md:items-center">
+            <Eyebrow className="mr-0.5">Sort</Eyebrow>
+            <select value={sort} onChange={(e) => setSort(e.target.value as SortKey)} aria-label="Sort reviews" className={SELECT_CLASS}>
+              {SORTS.map((o) => (
+                <option key={o.key} value={o.key}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="relative col-span-2 block w-full md:ml-auto md:w-72">
+            <span className="sr-only">Search reviews</span>
+            <input
+              className={`${INPUT_CLASS} h-9 w-full text-[13px] md:h-8`}
+              placeholder="Search dataset id, title, DOI"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </label>
+
+          <span className="col-span-2 flex items-center gap-2 text-[13px] text-muted">
+            Signed in as <span className="font-bold text-ink">{login}</span>
+            <button type="button" className="text-link hover:underline" onClick={onSignOut}>
+              Sign out
+            </button>
+          </span>
         </div>
-        <label className="relative block w-full max-w-xs sm:ml-auto">
-          <span className="sr-only">Search reviews</span>
-          <input
-            className={`${INPUT_CLASS} h-8 w-full text-[13px]`}
-            placeholder="Search dataset id, title, DOI"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-        </label>
-        <span className="flex items-center gap-2 text-[13px] text-muted">
-          Signed in as <span className="font-bold text-ink">{login}</span>
-          <button type="button" className="text-link hover:underline" onClick={onSignOut}>
-            Sign out
-          </button>
-        </span>
       </div>
 
+      <div className={cx(PAGE_CLASS, 'flex flex-col gap-4')}>
       {error ? <div className="rounded-md border border-danger bg-danger-tint px-4 py-3 text-sm text-danger-ink">{error}</div> : null}
       {list?.tables_missing ? (
         <div className="rounded-md border border-line bg-surface px-4 py-3 text-sm text-ink-2">
@@ -395,20 +431,6 @@ function ReviewWorkspace({ login, onSignOut }: { login: string; onSignOut: () =>
             {FILTERS.find((f) => f.key === filter)?.label} · <span className="tabular-nums">{list?.total ?? 0}</span>
           </h2>
           {listLoading ? <Spinner /> : null}
-          <label className="ml-auto flex items-center gap-2 text-[13px] text-muted">
-            Sort by
-            <select
-              className={`${INPUT_CLASS} h-8 py-0 text-[13px]`}
-              value={sort}
-              onChange={(e) => setSort(e.target.value as SortKey)}
-            >
-              {SORTS.map((o) => (
-                <option key={o.key} value={o.key}>
-                  {o.label}
-                </option>
-              ))}
-            </select>
-          </label>
         </div>
         <div className="overflow-x-auto">
           <table className={cx('w-full min-w-[760px] border-collapse text-left text-[13px]', listLoading && list && 'opacity-60')}>
@@ -463,7 +485,8 @@ function ReviewWorkspace({ login, onSignOut }: { login: string; onSignOut: () =>
           <ReviewDetailPanel key={`${selected.source}:${selected.id}`} source={selected.source} datasetId={selected.id} onChanged={onChanged} />
         </Drawer>
       ) : null}
-    </div>
+      </div>
+    </>
   );
 }
 
