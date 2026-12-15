@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Spinner } from '../components/Loading';
 import { Button, ButtonLink, Chip, Eyebrow, INPUT_CLASS, Note, Tag, TagTone, cx } from '../components/ui';
 import { doiUrl } from '../utils/doi';
+import { plural } from '../utils/reuseMetrics';
+import { reviewerName } from '../utils/reviewers';
 import {
   addReviewPaper,
   AuthConfig,
@@ -42,12 +44,34 @@ const ARCHIVES = ['DANDI', 'OpenNeuro', 'CRCNS', 'SPARC'];
  * The view the URL asks for: ?archive=DANDI&status=waiting (a FILTERS key),
  * as linked from the Paper Mapping card. Unknown values fall back.
  */
-function viewFromUrl(): { archive: string; filter: string } {
+function viewFromUrl(): { archive: string; filter: string; dataset: string | null; sort: SortKey } {
   const q = new URLSearchParams(window.location.search);
   const archive = ARCHIVES.find((a) => a.toLowerCase() === (q.get('archive') || '').toLowerCase()) ?? SOURCE;
   const status = q.get('status') || '';
-  return { archive, filter: FILTERS.some((f) => f.key === status) ? status : 'to_review' };
+  const sort = (SORTS.find((x) => x.key === q.get('sort'))?.key ?? 'status') as SortKey;
+  return { archive, filter: FILTERS.some((f) => f.key === status) ? status : 'to_review', dataset: q.get('dataset'), sort };
 }
+
+/** Keep the view in the URL (replacing, not pushing), so it can be linked and survives sign-in. */
+function writeViewToUrl(view: { archive: string; filter: string; dataset: string | null; sort: SortKey }) {
+  const q = new URLSearchParams(window.location.search);
+  q.set('tab', 'review');
+  q.set('archive', view.archive);
+  q.set('status', view.filter);
+  if (view.dataset) q.set('dataset', view.dataset);
+  else q.delete('dataset');
+  if (view.sort !== 'status') q.set('sort', view.sort);
+  else q.delete('sort');
+  window.history.replaceState(window.history.state, '', `${window.location.pathname}?${q.toString()}`);
+}
+
+type SortKey = 'status' | 'confidence' | 'reviewed' | 'dataset';
+const SORTS: Array<{ key: SortKey; label: string }> = [
+  { key: 'status', label: 'Status' },
+  { key: 'confidence', label: 'Confidence' },
+  { key: 'reviewed', label: 'Last called' },
+  { key: 'dataset', label: 'Dataset ID' },
+];
 const PAGE_SIZE = 50;
 const RETURN_TO = '/paper-mapping?tab=review';
 
@@ -239,25 +263,29 @@ export default function PrimaryPaperReview() {
 }
 
 function ReviewWorkspace({ login, onSignOut }: { login: string; onSignOut: () => void }) {
-  const [archive] = useState(() => viewFromUrl().archive);
-  const [filter, setFilter] = useState(() => viewFromUrl().filter);
+  const [initial] = useState(viewFromUrl);
+  const archive = initial.archive;
+  const [filter, setFilter] = useState(initial.filter);
+  const [sort, setSort] = useState<SortKey>(initial.sort);
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(0);
   const [list, setList] = useState<ReviewList | null>(null);
   const [listLoading, setListLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(initial.dataset);
+
+  useEffect(() => writeViewToUrl({ archive, filter, dataset: selected, sort }), [archive, filter, selected, sort]);
   const [reloadKey, setReloadKey] = useState(0);
 
   const statuses = useMemo(() => FILTERS.find((f) => f.key === filter)?.statuses ?? [], [filter]);
 
-  useEffect(() => setPage(0), [filter, search]);
+  useEffect(() => setPage(0), [filter, search, sort]);
 
   useEffect(() => {
     let cancelled = false;
     setListLoading(true);
     const t = window.setTimeout(() => {
-      fetchReviews({ source: archive, statuses, search, limit: PAGE_SIZE, offset: page * PAGE_SIZE })
+      fetchReviews({ source: archive, statuses, search, sort, limit: PAGE_SIZE, offset: page * PAGE_SIZE })
         .then((r) => {
           if (cancelled) return;
           setList(r);
@@ -270,7 +298,7 @@ function ReviewWorkspace({ login, onSignOut }: { login: string; onSignOut: () =>
       cancelled = true;
       window.clearTimeout(t);
     };
-  }, [archive, statuses, search, page, reloadKey]);
+  }, [archive, statuses, search, sort, page, reloadKey]);
 
   const counts = list?.counts ?? {};
   const countFor = (f: (typeof FILTERS)[number]) =>
@@ -316,89 +344,170 @@ function ReviewWorkspace({ login, onSignOut }: { login: string; onSignOut: () =>
         </div>
       ) : null}
 
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
-        <section className="min-w-0 rounded-md border border-line bg-surface shadow-card" aria-label="Datasets to review">
-          <div className="flex items-center justify-between border-b border-line-2 px-4 py-3">
-            <h2 className="m-0 text-[15px] font-bold text-ink">
-              {FILTERS.find((f) => f.key === filter)?.label} · <span className="tabular-nums">{list?.total ?? 0}</span>
-            </h2>
-            {listLoading ? <Spinner /> : null}
-          </div>
-          <ul className={cx('m-0 list-none divide-y divide-line-2 p-0', listLoading && list && 'opacity-60')}>
-            {(list?.items ?? []).map((item) => (
-              <ReviewRow key={item.dataset_id} item={item} active={item.dataset_id === selected} onSelect={() => setSelected(item.dataset_id)} />
-            ))}
-            {list && list.items.length === 0 && !listLoading ? <li className="px-4 py-6 text-sm text-muted">Nothing here.</li> : null}
-          </ul>
-          {pages > 1 ? (
-            <div className="flex items-center justify-between border-t border-line-2 px-4 py-2 text-[13px] text-muted">
-              <Button size="sm" variant="ghost" disabled={page === 0} onClick={() => setPage((p) => p - 1)}>
-                Previous
-              </Button>
-              <span className="tabular-nums">
-                Page {page + 1} of {pages}
-              </span>
-              <Button size="sm" variant="ghost" disabled={page + 1 >= pages} onClick={() => setPage((p) => p + 1)}>
-                Next
-              </Button>
-            </div>
-          ) : null}
-        </section>
-
-        <div className="min-w-0">
-          {selected ? (
-            <ReviewDetailPanel key={selected} source={archive} datasetId={selected} onChanged={onChanged} />
-          ) : (
-            <div className="rounded-md border border-dashed border-line px-4 py-10 text-center text-sm text-muted">
-              Pick a dataset to see the papers the search weighed.
-            </div>
-          )}
+      <section className="min-w-0 rounded-md border border-line bg-surface shadow-card" aria-label="Datasets to review">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-line-2 px-4 py-3">
+          <h2 className="m-0 text-[15px] font-bold text-ink">
+            {FILTERS.find((f) => f.key === filter)?.label} · <span className="tabular-nums">{list?.total ?? 0}</span>
+          </h2>
+          {listLoading ? <Spinner /> : null}
+          <label className="ml-auto flex items-center gap-2 text-[13px] text-muted">
+            Sort by
+            <select
+              className={`${INPUT_CLASS} h-8 py-0 text-[13px]`}
+              value={sort}
+              onChange={(e) => setSort(e.target.value as SortKey)}
+            >
+              {SORTS.map((o) => (
+                <option key={o.key} value={o.key}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+          </label>
         </div>
+        <div className="overflow-x-auto">
+          <table className={cx('w-full min-w-[760px] border-collapse text-left text-[13px]', listLoading && list && 'opacity-60')}>
+            <thead>
+              <tr className="border-b border-line-2 text-[11px] uppercase tracking-[0.06em] text-muted">
+                <th className="px-4 py-2 font-bold">Dataset</th>
+                <th className="px-3 py-2 font-bold">Status</th>
+                <th className="px-3 py-2 font-bold">Paper</th>
+                <th className="px-3 py-2 text-right font-bold" title="The model's confidence in its pick, 1-10">Conf.</th>
+                <th className="px-3 py-2 font-bold">Called by</th>
+                <th className="px-4 py-2 font-bold">On</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-line-2">
+              {(list?.items ?? []).map((item) => (
+                <ReviewRow
+                  key={item.dataset_id}
+                  item={item}
+                  active={item.dataset_id === selected}
+                  onSelect={() => setSelected(item.dataset_id)}
+                />
+              ))}
+              {list && list.items.length === 0 && !listLoading ? (
+                <tr>
+                  <td colSpan={6} className="px-4 py-6 text-sm text-muted">
+                    Nothing here.
+                  </td>
+                </tr>
+              ) : null}
+            </tbody>
+          </table>
+        </div>
+        {pages > 1 ? (
+          <div className="flex items-center justify-between border-t border-line-2 px-4 py-2 text-[13px] text-muted">
+            <Button size="sm" variant="ghost" disabled={page === 0} onClick={() => setPage((p) => p - 1)}>
+              Previous
+            </Button>
+            <span className="tabular-nums">
+              Page {page + 1} of {pages}
+            </span>
+            <Button size="sm" variant="ghost" disabled={page + 1 >= pages} onClick={() => setPage((p) => p + 1)}>
+              Next
+            </Button>
+          </div>
+        ) : null}
+      </section>
+
+      {selected ? (
+        <Drawer label={`Review of ${archive} ${selected}`} onClose={() => setSelected(null)}>
+          <ReviewDetailPanel key={selected} source={archive} datasetId={selected} onChanged={onChanged} />
+        </Drawer>
+      ) : null}
+    </div>
+  );
+}
+
+/** A panel that slides in from the right (full screen on a phone); Escape or the backdrop closes it. */
+function Drawer({ label, onClose, children }: { label: string; onClose: () => void; children: React.ReactNode }) {
+  const closeRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null;
+    closeRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    document.addEventListener('keydown', onKey);
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.body.style.overflow = overflow;
+      before?.focus?.();
+    };
+  }, [onClose]);
+  return (
+    <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label={label}>
+      <button type="button" aria-label="Close" tabIndex={-1} className="absolute inset-0 bg-navy/40" onClick={onClose} />
+      <div className="relative flex h-full w-full max-w-[52rem] flex-col overflow-y-auto overscroll-contain bg-canvas shadow-card sm:border-l sm:border-line">
+        <div className="sticky top-0 z-10 flex items-center justify-between border-b border-line bg-canvas/95 px-4 py-2 backdrop-blur">
+          <span className="text-[13px] text-muted">{label}</span>
+          <button
+            ref={closeRef}
+            type="button"
+            onClick={onClose}
+            className="rounded px-2 py-1 text-[13px] font-bold text-ink-2 hover:bg-panel hover:text-ink"
+          >
+            Close ✕
+          </button>
+        </div>
+        <div className="p-3 sm:p-4">{children}</div>
       </div>
     </div>
   );
 }
 
+function Reviewer({ value }: { value: string | null | undefined }) {
+  const who = reviewerName(value);
+  if (!who) return <span className="text-muted">—</span>;
+  const text = who.url ? (
+    <a href={who.url} target="_blank" rel="noopener noreferrer" className="text-link hover:underline" onClick={(e) => e.stopPropagation()}>
+      {who.name}
+    </a>
+  ) : (
+    <span>{who.name}</span>
+  );
+  return <span title={who.detail ?? undefined}>{text}</span>;
+}
+
 function ReviewRow({ item, active, onSelect }: { item: ReviewListItem; active: boolean; onSelect: () => void }) {
-  const paperTitle = item.confirmed_doi && item.confirmed_doi !== item.choice_doi ? item.confirmed_doi : item.choice_title || item.choice_doi;
+  const confirmed = item.status === 'confirmed';
+  const paper = confirmed ? item.confirmed_title || item.confirmed_doi : item.choice_title || item.choice_doi;
+  const called = ['confirmed', 'rejected', 'unsure'].includes(item.status);
   return (
-    <li>
-      <button
-        type="button"
-        onClick={onSelect}
-        aria-current={active ? 'true' : undefined}
-        className={cx('flex w-full flex-col gap-1 px-4 py-3 text-left hover:bg-panel', active && 'bg-panel shadow-[inset_3px_0_0] shadow-accent')}
-      >
-        <span className="flex items-center gap-2">
-          <span className="font-mono text-xs text-ink-3">{item.dataset_id}</span>
-          <Tag tone={STATUS_TONE[item.status]}>{STATUS_LABEL[item.status]}</Tag>
-          {item.confidence != null && item.status === 'proposed' ? (
-            <span className="ml-auto text-xs tabular-nums text-muted" title="The model's confidence in its pick, 1-10">
-              confidence {item.confidence}/10
-            </span>
-          ) : null}
-        </span>
-        <span className="line-clamp-2 text-[14px] font-bold leading-snug text-ink">{item.dataset_title || 'Untitled dataset'}</span>
-        {paperTitle ? (
-          <span className="line-clamp-2 text-[13px] leading-snug text-ink-2">
-            {item.status === 'confirmed' ? 'Confirmed: ' : 'Pick: '}
-            {paperTitle}
-            {item.choice_year && item.status !== 'confirmed' ? ` (${item.choice_year})` : ''}
+    <tr
+      tabIndex={0}
+      aria-selected={active}
+      onClick={onSelect}
+      onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), onSelect())}
+      className={cx('cursor-pointer align-top hover:bg-panel focus:bg-panel focus:outline-none', active && 'bg-panel shadow-[inset_3px_0_0] shadow-accent')}
+    >
+      <td className="max-w-[18rem] px-4 py-2.5">
+        <span className="block font-mono text-xs text-ink-3">{item.dataset_id}</span>
+        <span className="line-clamp-2 font-bold leading-snug text-ink">{item.dataset_title || 'Untitled dataset'}</span>
+      </td>
+      <td className="px-3 py-2.5">
+        <Tag tone={STATUS_TONE[item.status]}>{STATUS_LABEL[item.status]}</Tag>
+      </td>
+      <td className="max-w-[20rem] px-3 py-2.5">
+        {paper ? (
+          <span className="line-clamp-2 leading-snug text-ink-2">
+            {paper}
+            {item.choice_year && !confirmed ? <span className="text-muted"> ({item.choice_year})</span> : null}
           </span>
         ) : (
-          <span className="text-[13px] text-muted">{item.candidates} candidate{item.candidates === 1 ? '' : 's'}, no pick</span>
+          <span className="text-muted">{plural(item.candidates, 'candidate', 'candidates')}, no pick</span>
         )}
         {item.choice_found_by?.length && item.status === 'proposed' ? (
-          <span className="flex flex-wrap gap-1">
-            {item.choice_found_by.map((f) => (
-              <span key={f} className="text-[11.5px] text-muted" title={FOUND_BY_HINT[f]}>
-                · {FOUND_BY_LABEL[f] || f}
-              </span>
-            ))}
+          <span className="mt-0.5 block text-[11.5px] text-muted">
+            {item.choice_found_by.map((f) => FOUND_BY_LABEL[f] || f).join(' · ')}
           </span>
         ) : null}
-      </button>
-    </li>
+      </td>
+      <td className="px-3 py-2.5 text-right tabular-nums text-ink-2">{item.confidence != null ? `${item.confidence}/10` : '—'}</td>
+      <td className="px-3 py-2.5">{called ? <Reviewer value={item.reviewed_by} /> : <span className="text-muted">—</span>}</td>
+      <td className="whitespace-nowrap px-4 py-2.5 text-muted">{called && item.reviewed_at ? formatDate(item.reviewed_at) : '—'}</td>
+    </tr>
   );
 }
 
@@ -412,10 +521,6 @@ function ReviewDetailPanel({ source, datasetId, onChanged }: { source: string; d
   const [showAll, setShowAll] = useState(false);
   const panelRef = useRef<HTMLElement>(null);
 
-  // On narrow screens the detail sits below the list: bring it into view.
-  useEffect(() => {
-    if (window.matchMedia?.('(max-width: 1023px)').matches) panelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  }, [datasetId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -467,7 +572,7 @@ function ReviewDetailPanel({ source, datasetId, onChanged }: { source: string; d
           <Tag tone={STATUS_TONE[review.status]}>{STATUS_LABEL[review.status]}</Tag>
           {review.reviewed_by ? (
             <span className="text-xs text-muted">
-              by {review.reviewed_by}, {formatDate(review.reviewed_at)}
+              by <Reviewer value={review.reviewed_by} />, {formatDate(review.reviewed_at)}
             </span>
           ) : null}
           {dataset.url ? (
@@ -604,7 +709,12 @@ function CandidateCard({
         {c.review_call ? (
           <Tag tone={CALL_TONE[c.review_call]}>
             {CALL_LABEL[c.review_call]}
-            {c.reviewed_by ? ` · ${c.reviewed_by}` : ''}
+            {c.reviewed_by ? (
+              <>
+                {' · '}
+                <Reviewer value={c.reviewed_by} />
+              </>
+            ) : null}
           </Tag>
         ) : null}
         {c.work_type && c.work_type !== 'article' ? <Tag tone="warn">{c.work_type}</Tag> : null}

@@ -166,6 +166,15 @@ def _conn():
 # ───────────────────────── Reads ─────────────────────────
 
 
+# ORDER BY per sort key; each ends on the dataset id so pages are stable.
+SORTS = {
+    "status": "array_position(%(order)s::text[], r.status) NULLS LAST, r.searched_at DESC NULLS LAST, r.dataset_id",
+    "confidence": "r.confidence DESC NULLS LAST, r.dataset_id",
+    "reviewed": "r.reviewed_at DESC NULLS LAST, r.dataset_id",
+    "dataset": "r.dataset_id",
+}
+
+
 @router.get("")
 def list_reviews(
     source: str = Query("DANDI"),
@@ -173,9 +182,12 @@ def list_reviews(
     search: Optional[str] = Query(None),
     limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
+    sort: str = Query("status", description="status | confidence | reviewed | dataset"),
     reviewer: Reviewer = Depends(require_reviewer),
 ) -> Dict[str, Any]:
     source = _source(source)
+    if sort not in SORTS:
+        raise HTTPException(status_code=422, detail=f"sort must be one of {', '.join(SORTS)}")
     statuses = [s.strip() for s in (status or "").split(",") if s.strip()]
     with _conn() as conn, conn.cursor(row_factory=dict_row) as cursor:
         if not _tables_exist(cursor):
@@ -183,6 +195,10 @@ def list_reviews(
         table = _dataset_table(cursor, source)
         ds_join = f"LEFT JOIN {table} d ON d.dataset_id = r.dataset_id" if table else ""
         ds_json = "to_jsonb(d)" if table else "'{}'::jsonb"
+        # Imported calls (find_reuse's review) have no title: fall back to the papers table.
+        cursor.execute("SELECT to_regclass('public.papers') IS NOT NULL AS ok")
+        papers_title = ("(SELECT p.title FROM papers p WHERE lower(p.paper_doi) = lower(c.doi) LIMIT 1)"
+                        if cursor.fetchone()["ok"] else "NULL")
 
         cursor.execute(f"SELECT status, COUNT(*)::int AS n FROM {REVIEWS_TABLE} WHERE source = %s GROUP BY status",
                        (source,))
@@ -212,14 +228,16 @@ def list_reviews(
                      WHERE c.source = r.source AND c.dataset_id = r.dataset_id) AS candidates,
                    (SELECT c.doi FROM {CANDIDATES_TABLE} c
                      WHERE c.source = r.source AND c.dataset_id = r.dataset_id AND c.review_call = 'primary'
-                     ORDER BY c.reviewed_at DESC NULLS LAST LIMIT 1) AS confirmed_doi
+                     ORDER BY c.reviewed_at DESC NULLS LAST LIMIT 1) AS confirmed_doi,
+                   (SELECT COALESCE(c.title, {papers_title}) FROM {CANDIDATES_TABLE} c
+                     WHERE c.source = r.source AND c.dataset_id = r.dataset_id AND c.review_call = 'primary'
+                     ORDER BY c.reviewed_at DESC NULLS LAST LIMIT 1) AS confirmed_title
             FROM {REVIEWS_TABLE} r
             {ds_join}
             LEFT JOIN {CANDIDATES_TABLE} ch
               ON ch.source = r.source AND ch.dataset_id = r.dataset_id AND lower(ch.doi) = lower(r.choice_doi)
             WHERE {where_sql}
-            ORDER BY array_position(%(order)s::text[], r.status) NULLS LAST,
-                     r.searched_at DESC NULLS LAST, r.dataset_id
+            ORDER BY {SORTS[sort]}
             LIMIT %(limit)s OFFSET %(offset)s
             """,
             params,

@@ -496,3 +496,83 @@ export function AiFoundTag({ title }: { title: string }) {
     </span>
   );
 }
+
+/**
+ * A label that shows a small card of details on hover, keyboard focus or tap.
+ * Escape or a tap elsewhere closes it. Use it to keep a summary row short.
+ */
+export function HoverCard({
+  label,
+  children,
+  className,
+  align = 'left',
+}: {
+  label: React.ReactNode;
+  children: React.ReactNode;
+  className?: string;
+  align?: 'left' | 'right';
+}) {
+  const [open, setOpen] = React.useState(false);
+  const ref = React.useRef<HTMLSpanElement>(null);
+  const id = React.useId();
+  React.useEffect(() => {
+    if (!open) return undefined;
+    const onDown = (e: PointerEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
+    document.addEventListener('pointerdown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+  return (
+    <span
+      ref={ref}
+      className={cx('relative inline-flex', className)}
+      onMouseEnter={() => setOpen(true)}
+      onMouseLeave={() => setOpen(false)}
+    >
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-describedby={open ? id : undefined}
+        // Opens on tap too (no hover on touch); Escape, a tap elsewhere or leaving closes it.
+        onClick={() => setOpen(true)}
+        onFocus={() => setOpen(true)}
+        onBlur={() => setOpen(false)}
+        className="cursor-help text-left underline decoration-line-rule decoration-dotted underline-offset-4"
+      >
+        {label}
+      </button>
+      {open && (
+        <span
+          id={id}
+          role="tooltip"
+          className={cx(
+            'absolute top-full z-30 mt-1.5 w-max max-w-[min(22rem,80vw)] rounded-md border border-line bg-surface p-3 text-[13px] font-normal leading-snug text-ink-2 shadow-card',
+            align === 'right' ? 'right-0' : 'left-0',
+          )}
+        >
+          {children}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/** Label/value lines inside a HoverCard. */
+export function HoverRows({ rows }: { rows: Array<[React.ReactNode, React.ReactNode]> }) {
+  return (
+    <span className="grid grid-cols-[auto_auto] gap-x-6 gap-y-1">
+      {rows.map(([k, v], i) => (
+        <React.Fragment key={i}>
+          <span>{k}</span>
+          <span className="text-right tabular-nums">{v}</span>
+        </React.Fragment>
+      ))}
+    </span>
+  );
+}

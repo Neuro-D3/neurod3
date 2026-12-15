@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Skeleton, Spinner } from '../components/Loading';
-import { AiFoundMark, AiFoundTag, Button, Eyebrow, INPUT_CLASS, Tab, Tabs } from '../components/ui';
+import { AiFoundMark, AiFoundTag, Button, Eyebrow, HoverCard, HoverRows, INPUT_CLASS, Tab, Tabs, cx } from '../components/ui';
 import { paperProvenance } from '../utils/paperProvenance';
 import PrimaryPaperReview from './PrimaryPaperReview';
 import { formatDay, plural } from '../utils/reuseMetrics';
@@ -367,9 +367,7 @@ export default function PaperMappingDashboard() {
                   <div className="grid grid-cols-2 content-start gap-2">
                     <span className="font-medium text-ink">Papers and citations</span>
                     <span />
-                    <span>Primary papers</span>
-                    <span className="text-right">{formatNumber(entry.distinct_mapped_primary_papers)}</span>
-                    <PaperOriginRows entry={entry} />
+                    <PrimaryPapersRow entry={entry} />
                     <span>Citation edges</span>
                     <span className="text-right">{formatNumber(entry.citation_edges)}</span>
                     <span>Contexts</span>
@@ -650,8 +648,19 @@ export default function PaperMappingDashboard() {
 
                 <div className="flex min-h-0 flex-1 flex-col gap-6">
                   <section className="shrink-0">
-                    <h4 className="mb-3 text-xs font-bold uppercase tracking-[0.06em] text-muted">
-                      Primary Papers <span className="font-normal normal-case text-muted">({formatNumber(datasetDetail.primary_papers.length)})</span>
+                    <h4 className="mb-3 flex items-baseline gap-3 text-xs font-bold uppercase tracking-[0.06em] text-muted">
+                      <span>
+                        Primary Papers <span className="font-normal normal-case text-muted">({formatNumber(datasetDetail.primary_papers.length)})</span>
+                      </span>
+                      {datasetDetail.review_status ? (
+                        <Link
+                          to={`/paper-mapping?tab=review&archive=${encodeURIComponent(datasetDetail.dataset.source)}&status=all&dataset=${encodeURIComponent(datasetDetail.dataset.dataset_id)}`}
+                          className="ml-auto font-normal normal-case tracking-normal text-link hover:underline"
+                          title="Open this dataset in the primary paper review (reviewers sign in)"
+                        >
+                          Review: {datasetDetail.review_status.replace(/_/g, ' ')} →
+                        </Link>
+                      ) : null}
                     </h4>
                     {/* Own scroller, so a long list does not push Citing Papers out of view. */}
                     <div className="max-h-[20vh] space-y-3 overflow-y-auto overscroll-contain pr-1">
@@ -891,10 +900,68 @@ function SummaryCard({ title, value, hint, loading = false }: { title: string; v
   );
 }
 
+/** Where a card note sends a reviewer: the review tab, filtered. */
+function reviewLink(source: string, status: string): string {
+  return `/paper-mapping?tab=review&archive=${encodeURIComponent(source)}&status=${status}`;
+}
+
+/** A short AI note beside a funnel row: the sparkle and a count, a link when it has somewhere to go. */
+function AiNote({ text, to, title }: { text: string; to?: string; title: string }) {
+  const body = (
+    <>
+      <AiFoundMark title={title} />
+      {text}
+    </>
+  );
+  const cls = 'inline-flex shrink-0 items-center gap-1 text-[12px] leading-none';
+  return to ? (
+    <Link to={to} title={title} className={cx(cls, 'text-primary hover:underline')}>
+      {body}
+    </Link>
+  ) : (
+    <span title={title} className={cx(cls, 'text-muted')}>
+      {body}
+    </span>
+  );
+}
+
+/** One funnel row: a dot, a label with its details on hover, an optional AI note, and the count. */
+function FunnelRow({
+  dot,
+  label,
+  details,
+  note,
+  value,
+  tone,
+}: {
+  dot?: string;
+  label: string;
+  details?: React.ReactNode;
+  note?: React.ReactNode;
+  value: React.ReactNode;
+  tone?: string;
+}) {
+  return (
+    <>
+      <span className={cx('flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1', tone)}>
+        {dot ? <span className={`inline-block h-2.5 w-2.5 shrink-0 rounded-full ${dot}`} aria-hidden="true" /> : null}
+        {details ? <HoverCard label={label}>{details}</HoverCard> : <span>{label}</span>}
+        {note}
+      </span>
+      <span className={cx('text-right', tone)}>{value}</span>
+    </>
+  );
+}
+
+const AI_RECOVERED = 'Recovered by AI and confirmed by admin';
+const AI_HELP =
+  "Proposed by an AI (find_reuse's review or our weekly search) and confirmed by admin; none came from the archive's own records";
+
 /**
  * One archive's dataset funnel: ingested (junk removed) split into mapped /
- * no paper found / pending, with the junk count underneath. Shows nothing
- * until the DAGs have written dataset_status.
+ * no paper found / pending, then junk. Each row keeps one line; its breakdown
+ * (by origin, the AI review, junk reasons) is in a hover card. Shows only the
+ * dataset count until the DAGs have written dataset_status.
  */
 function DatasetFunnelRows({ entry }: { entry: PaperMappingSourceSummary }) {
   if (typeof entry.ingested_datasets !== 'number') {
@@ -911,14 +978,17 @@ function DatasetFunnelRows({ entry }: { entry: PaperMappingSourceSummary }) {
   const pending = entry.pending_datasets ?? 0;
   const pct = (n: number) => (ingested > 0 ? `${(100 * n) / ingested}%` : '0%');
   const share = (n: number) => (ingested > 0 ? ` (${Math.round((100 * n) / ingested)}%)` : '');
+  const withShare = (n: number) => (
+    <>
+      {formatNumber(n)}
+      <span className="text-muted">{share(n)}</span>
+    </>
+  );
   const review = entry.ai_review;
-  // Only archives the AI search has touched get the AI rows.
-  const showAi =
-    (entry.datasets_recovered_by_ai ?? 0) > 0 ||
-    (review ? review.waiting + review.searched_no_paper + review.confirmed_not_mapped > 0 : false);
-  const junkReasons = Object.entries(entry.junk_reasons || {})
-    .map(([reason, n]) => `${reason.replace(/_/g, ' ').replace(/:/g, ': ')} ${formatNumber(n)}`)
-    .join(', ');
+  const byAi = entry.datasets_recovered_by_ai ?? 0;
+  // Only archives the AI search has touched get the AI notes.
+  const showAi = byAi > 0 || (review ? review.waiting + review.searched_no_paper + review.confirmed_not_mapped > 0 : false);
+  const junk = Object.entries(entry.junk_reasons || {});
   return (
     <>
       <span className="font-medium text-ink">Ingested datasets</span>
@@ -932,125 +1002,120 @@ function DatasetFunnelRows({ entry }: { entry: PaperMappingSourceSummary }) {
         <div className="bg-bar" style={{ width: pct(noPaper) }} />
         <div className="bg-mention" style={{ width: pct(pending) }} />
       </div>
-      <span className="flex items-center gap-2">
-        <span className="inline-block h-2.5 w-2.5 rounded-full bg-reuse" aria-hidden="true" />
-        Mapped (has a primary paper)
-      </span>
-      <span className="text-right">
-        {formatNumber(mapped)}
-        <span className="text-muted">{share(mapped)}</span>
-      </span>
-      {showAi && typeof entry.datasets_from_records === 'number' && (
-        <>
-          <SubRow label={`From ${entry.source}'s records`} value={entry.datasets_from_records} />
-          <SubRow ai label={AI_RECOVERED} value={entry.datasets_recovered_by_ai ?? 0} title={AI_RECOVERED_HELP} />
-        </>
-      )}
-      <span className="flex items-center gap-2">
-        <span className="inline-block h-2.5 w-2.5 rounded-full bg-bar" aria-hidden="true" />
-        No paper found
-      </span>
-      <span className="text-right">
-        {formatNumber(noPaper)}
-        <span className="text-muted">{share(noPaper)}</span>
-      </span>
-      {showAi && review && (
-        <>
-          <SubRow
-            ai
-            label="AI found a paper, waiting for admin review"
-            value={review.waiting}
-            href={review.waiting > 0 ? `/paper-mapping?tab=review&archive=${entry.source}&status=waiting` : undefined}
-            title="The weekly AI search proposed a paper, or an admin marked it unsure; reviewers sign in to call it"
-          />
-          {review.confirmed_not_mapped > 0 && (
-            <SubRow
-              ai
-              label="Confirmed by admin, mapped on the next run"
-              value={review.confirmed_not_mapped}
-              title="The primary_paper_apply DAG adds these to the mapping and finds their citations"
+      <FunnelRow
+        dot="bg-reuse"
+        label="Mapped"
+        value={withShare(mapped)}
+        details={
+          showAi && typeof entry.datasets_from_records === 'number' ? (
+            <>
+              <span className="mb-1.5 block font-medium text-ink">Datasets with a primary paper</span>
+              <HoverRows
+                rows={[
+                  [`From ${entry.source}'s records`, formatNumber(entry.datasets_from_records)],
+                  [AI_RECOVERED, formatNumber(byAi)],
+                ]}
+              />
+            </>
+          ) : undefined
+        }
+        note={showAi && byAi > 0 ? <AiNote text={`${formatNumber(byAi)} by AI`} to={reviewLink(entry.source, 'confirmed')} title={AI_HELP} /> : null}
+      />
+      <FunnelRow
+        dot="bg-bar"
+        label="No paper found"
+        value={withShare(noPaper)}
+        details={
+          showAi && review ? (
+            <>
+              <span className="mb-1.5 block font-medium text-ink">Where the AI search stands</span>
+              <HoverRows
+                rows={[
+                  ['AI found a paper, waiting for admin review', formatNumber(review.waiting)],
+                  ...(review.confirmed_not_mapped > 0
+                    ? ([['Confirmed by admin, mapped on the next run', formatNumber(review.confirmed_not_mapped)]] as Array<[string, string]>)
+                    : []),
+                  ['AI searched, no primary paper', formatNumber(review.searched_no_paper)],
+                  ['Not searched by AI yet', formatNumber(review.not_searched)],
+                ]}
+              />
+            </>
+          ) : undefined
+        }
+        note={
+          showAi && review && review.waiting > 0 ? (
+            <AiNote
+              text={`${formatNumber(review.waiting)} to review →`}
+              to={reviewLink(entry.source, 'waiting')}
+              title="The AI search proposed a paper, or an admin marked it unsure; reviewers sign in to call it"
             />
-          )}
-          <SubRow ai label="AI searched, no primary paper" value={review.searched_no_paper} title="The AI search found no candidate, or an admin called every candidate not primary" />
-          <SubRow label="Not searched by AI yet" value={review.not_searched} />
-        </>
-      )}
-      <span className="flex items-center gap-2">
-        <span className="inline-block h-2.5 w-2.5 rounded-full bg-mention" aria-hidden="true" />
-        Pending
-      </span>
-      <span className="text-right">
-        {formatNumber(pending)}
-        <span className="text-muted">{share(pending)}</span>
-      </span>
-      {typeof entry.never_published_datasets === 'number' ? (
-        <SubRow label="Never published (draft only)" value={entry.never_published_datasets} />
-      ) : null}
-      <span className="text-danger-ink" title={junkReasons || undefined}>
-        Junk excluded
-      </span>
-      <span className="text-right text-danger-ink">{formatNumber(entry.junk_datasets)}</span>
-      {junkReasons ? <span className="col-span-2 text-[11px] leading-snug text-muted">{junkReasons}</span> : null}
+          ) : null
+        }
+      />
+      <FunnelRow
+        dot="bg-mention"
+        label="Pending"
+        value={withShare(pending)}
+        details={
+          typeof entry.never_published_datasets === 'number' ? (
+            <HoverRows rows={[['Never published (draft only)', formatNumber(entry.never_published_datasets)]]} />
+          ) : undefined
+        }
+      />
+      <FunnelRow
+        label="Junk excluded"
+        tone="text-danger-ink"
+        value={formatNumber(entry.junk_datasets)}
+        details={
+          junk.length ? (
+            <>
+              <span className="mb-1.5 block font-medium text-ink">Test, placeholder and empty uploads, hidden from the dataset list</span>
+              <HoverRows rows={junk.map(([reason, n]) => [reason.replace(/_/g, ' ').replace(/:/g, ': '), formatNumber(n)])} />
+            </>
+          ) : undefined
+        }
+      />
     </>
   );
 }
 
-const AI_RECOVERED = 'Recovered by AI and confirmed by admin';
-const AI_RECOVERED_HELP =
-  "Proposed by an AI (find_reuse's review or our weekly search) and confirmed by an admin; none came from the archive's own records";
-
-/** A smaller row under a funnel row, lined up with it; the sparkle sits where the coloured dots sit. */
-function SubRow({ label, value, ai, href, title }: { label: string; value: number; ai?: boolean; href?: string; title?: string }) {
-  return (
-    <>
-      <span className="flex items-center gap-2 text-[13px] text-muted" title={title}>
-        <span className="inline-flex w-2.5 justify-center" aria-hidden={!ai}>
-          {ai ? <AiFoundMark title="AI-found, confirmed by admin" /> : null}
-        </span>
-        {href ? (
-          <Link to={href} className="underline decoration-line-rule underline-offset-2 hover:text-ink">
-            {label} →
-          </Link>
-        ) : (
-          label
-        )}
-      </span>
-      <span className="text-right text-[13px] text-muted">{formatNumber(value)}</span>
-    </>
-  );
-}
-
-/** Right column: primary papers by origin, and how many papers each mapped dataset has. */
-function PaperOriginRows({ entry }: { entry: PaperMappingSourceSummary }) {
+/** Primary papers: one row, with the split by origin and papers per dataset on hover. */
+function PrimaryPapersRow({ entry }: { entry: PaperMappingSourceSummary }) {
+  const byAi = entry.papers_recovered_by_ai ?? 0;
   const buckets = entry.papers_per_dataset || [];
-  const anyAi = (entry.papers_recovered_by_ai ?? 0) > 0;
-  return (
+  const details = (
     <>
-      {anyAi && typeof entry.papers_from_records === 'number' && (
+      {byAi > 0 && typeof entry.papers_from_records === 'number' && (
         <>
-          <SubRow label={`From ${entry.source}'s records`} value={entry.papers_from_records} />
-          <SubRow ai label={AI_RECOVERED} value={entry.papers_recovered_by_ai ?? 0} title={AI_RECOVERED_HELP} />
+          <span className="mb-1.5 block font-medium text-ink">Where the papers came from</span>
+          <HoverRows
+            rows={[
+              [`From ${entry.source}'s records`, formatNumber(entry.papers_from_records)],
+              [AI_RECOVERED, formatNumber(byAi)],
+            ]}
+          />
         </>
       )}
       {buckets.length > 0 && (
         <>
-          <span className="mt-1">Papers per mapped dataset</span>
-          <span />
-          {buckets.map((b) => (
-            <React.Fragment key={b.papers}>
-              <span className="flex items-center gap-2 text-[13px] text-muted">
-                <span className="inline-flex w-2.5" aria-hidden="true" />
-                {b.papers === '3+' ? '3 or more papers' : plural(Number(b.papers), 'paper', 'papers')}
-              </span>
-              <span className="text-right text-[13px] text-muted">
-                {plural(b.datasets, 'dataset', 'datasets')}
-                {anyAi && b.recovered_by_ai > 0 ? ` (${formatNumber(b.recovered_by_ai)} by AI)` : ''}
-              </span>
-            </React.Fragment>
-          ))}
+          <span className={cx('mb-1.5 block font-medium text-ink', byAi > 0 && 'mt-3')}>Papers per mapped dataset</span>
+          <HoverRows
+            rows={buckets.map((b) => [
+              b.papers === '3+' ? '3 or more papers' : plural(Number(b.papers), 'paper', 'papers'),
+              `${plural(b.datasets, 'dataset', 'datasets')}${byAi > 0 && b.recovered_by_ai > 0 ? ` (${formatNumber(b.recovered_by_ai)} by AI)` : ''}`,
+            ])}
+          />
         </>
       )}
     </>
+  );
+  return (
+    <FunnelRow
+      label="Primary papers"
+      value={formatNumber(entry.distinct_mapped_primary_papers)}
+      details={byAi > 0 || buckets.length > 0 ? details : undefined}
+      note={byAi > 0 ? <AiNote text={`${formatNumber(byAi)} by AI`} title={AI_HELP} /> : null}
+    />
   );
 }
 

@@ -2466,10 +2466,21 @@ async def get_paper_mapping_dataset_detail(source: str, dataset_id: str):
                 cursor.execute(citations_query, [source, dataset_id])
                 citations = _clean_paper_titles([dict(row) for row in cursor.fetchall()])
 
+                # The primary-paper review status, when the weekly search has looked at it.
+                review_status = None
+                if _paper_mapping_relation_exists(cursor, "primary_paper_reviews"):
+                    cursor.execute(
+                        "SELECT status FROM primary_paper_reviews WHERE source = %s AND dataset_id = %s",
+                        (source, dataset_id),
+                    )
+                    row = cursor.fetchone()
+                    review_status = row["status"] if row else None
+
                 return {
                     "dataset": dict(dataset),
                     "primary_papers": primary_papers,
                     "citations": citations,
+                    "review_status": review_status,
                 }
     except HTTPException:
         raise

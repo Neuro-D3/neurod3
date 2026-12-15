@@ -116,6 +116,7 @@ export interface ReviewListItem {
   choice_year: number | null;
   choice_found_by: string[] | null;
   confirmed_doi: string | null;
+  confirmed_title?: string | null;
   confidence: number | null;
   candidates: number;
   searched_at: string | null;
@@ -186,6 +187,7 @@ export function fetchReviews(params: {
   source?: string;
   statuses?: ReviewStatus[];
   search?: string;
+  sort?: 'status' | 'confidence' | 'reviewed' | 'dataset';
   limit?: number;
   offset?: number;
 }): Promise<ReviewList> {
@@ -193,6 +195,7 @@ export function fetchReviews(params: {
   q.set('source', params.source || 'DANDI');
   if (params.statuses?.length) q.set('status', params.statuses.join(','));
   if (params.search?.trim()) q.set('search', params.search.trim());
+  if (params.sort && params.sort !== 'status') q.set('sort', params.sort);
   if (params.limit) q.set('limit', String(params.limit));
   if (params.offset) q.set('offset', String(params.offset));
   return request<ReviewList>(`${base}?${q.toString()}`);

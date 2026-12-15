@@ -63,7 +63,7 @@ export function paperProvenance(
     };
   }
   if (src === 'find_reuse_review') {
-    return { aiFound: true, text: "Proposed by find_reuse's AI, confirmed by admin in find_reuse's review" };
+    return { aiFound: true, text: "Proposed by find_reuse's AI, confirmed by bendichter in find_reuse's review" };
   }
   return { aiFound: false, text: PIPELINE_TEXT[src] || "From the archive's own records" };
 }

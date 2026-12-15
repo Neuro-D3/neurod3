@@ -132,6 +132,18 @@ def test_list_orders_proposals_first_and_counts(client):
     assert [i["dataset_id"] for i in found["items"]] == ["000001"]
 
 
+def test_list_sorts_and_names_the_confirmed_paper(client):
+    by_dataset = client.get("/api/reviews/primary-papers", params={"sort": "dataset"}).json()
+    assert [i["dataset_id"] for i in by_dataset["items"]] == ["000001", "000002"]
+    assert client.get("/api/reviews/primary-papers", params={"sort": "nope"}).status_code == 422
+    client.post("/api/reviews/primary-papers/DANDI/000002/calls",
+                json={"doi": "10.2000/c", "call": "primary", "note": ""})
+    reviewed = client.get("/api/reviews/primary-papers", params={"sort": "reviewed"}).json()["items"]
+    assert reviewed[0]["dataset_id"] == "000002"
+    assert reviewed[0]["confirmed_title"] == "Unrelated"
+    assert reviewed[0]["reviewed_by"] == "naterose"
+
+
 def test_detail_puts_the_choice_first(client):
     d = client.get("/api/reviews/primary-papers/DANDI/000001").json()
     assert d["dataset"]["title"] == "Mouse V1 recordings"

@@ -222,6 +222,8 @@ export interface PaperMappingDatasetDetail {
   dataset: PaperMappingDatasetRow;
   primary_papers: PaperMappingPrimaryPaper[];
   citations: PaperMappingCitation[];
+  /** The primary-paper review's status, when the weekly search has looked at this dataset. */
+  review_status?: string | null;
 }
 
 export interface PaperMappingCitationsResponse {
