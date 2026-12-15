@@ -87,6 +87,9 @@ export interface PaperMappingSourceSummary extends DatasetFunnel {
   source: 'CRCNS' | 'DANDI' | 'OpenNeuro' | 'SPARC';
   datasets_with_mapped_papers: number;
   distinct_mapped_primary_papers: number;
+  /** Primary papers an AI proposed and a person confirmed, and the datasets they belong to. */
+  ai_found_primary_papers?: number;
+  ai_found_datasets?: number;
   citation_edges: number;
   citations_with_contexts: number;
   classified_edges: number;

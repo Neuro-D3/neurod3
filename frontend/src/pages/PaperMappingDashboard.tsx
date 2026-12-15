@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Skeleton, Spinner } from '../components/Loading';
-import { AiFoundTag, Button, Eyebrow, INPUT_CLASS, Tab, Tabs } from '../components/ui';
+import { AiFoundMark, AiFoundTag, Button, Eyebrow, INPUT_CLASS, Tab, Tabs } from '../components/ui';
 import { paperProvenance } from '../utils/paperProvenance';
 import PrimaryPaperReview from './PrimaryPaperReview';
-import { formatDay } from '../utils/reuseMetrics';
+import { formatDay, plural } from '../utils/reuseMetrics';
 import {
   ARCHIVE_SOURCES,
   datasetDetailPath,
@@ -369,6 +369,20 @@ export default function PaperMappingDashboard() {
                     <span />
                     <span>Primary papers</span>
                     <span className="text-right">{formatNumber(entry.distinct_mapped_primary_papers)}</span>
+                    {entry.ai_found_primary_papers ? (
+                      <>
+                        <span
+                          className="flex items-center gap-1.5 pl-4 text-muted"
+                          title="Proposed by an AI (find_reuse's or our weekly search) and confirmed by a person, not taken from the archive's own records"
+                        >
+                          <AiFoundMark title="AI-found, confirmed by a person" />
+                          of which AI-found
+                        </span>
+                        <span className="text-right text-muted">
+                          {formatNumber(entry.ai_found_primary_papers)} on {plural(entry.ai_found_datasets ?? 0, 'dataset', 'datasets')}
+                        </span>
+                      </>
+                    ) : null}
                     <span>Citation edges</span>
                     <span className="text-right">{formatNumber(entry.citation_edges)}</span>
                     <span>Contexts</span>

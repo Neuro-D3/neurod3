@@ -1940,9 +1940,11 @@ async def get_paper_mapping_summary(
                     cursor.execute(f"""
                         SELECT
                             COUNT(DISTINCT {id_col})::int AS datasets_with_mapped_papers,
-                            COUNT(DISTINCT paper_doi)::int AS distinct_mapped_primary_papers
+                            COUNT(DISTINCT paper_doi)::int AS distinct_mapped_primary_papers,
+                            COUNT(DISTINCT paper_doi) FILTER (WHERE doi_source = ANY(%s))::int AS ai_found_primary_papers,
+                            COUNT(DISTINCT {id_col}) FILTER (WHERE doi_source = ANY(%s))::int AS ai_found_datasets
                         FROM {map_tbl};
-                    """)
+                    """, (sorted(REVIEWED_PRIMARY_SOURCES), sorted(REVIEWED_PRIMARY_SOURCES)))
                     map_row = dict(cursor.fetchone() or {})
                     funnel_row = _dataset_funnel(cursor, src_label)
 
