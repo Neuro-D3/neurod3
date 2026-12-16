@@ -216,7 +216,10 @@ is shown or fetched until the API accepts the reviewer.
 
 - **List:** datasets by status (to review, no pick, unsure, confirmed, no
   primary paper, search failed), with the model's pick, its confidence and how
-  the pick was found (the linkage).
+  the pick was found (the linkage). "Papers called not primary" lists instead
+  every dataset with a paper someone called not primary, whatever the
+  dataset's status: the paper, who called it and when, and whether it has
+  been taken off the site.
 - **Detail:** the dataset (people, date, description, DANDI link), the model's
   reasoning, and every candidate with its title, authors, venue, DOI link,
   linkage and the evidence behind it, the model's verdict and note, and the
@@ -249,8 +252,9 @@ their own app. Callback: `<API_PUBLIC_URL>/api/auth/github/callback`.
 
 The DANDI resolver (`utils/paper_resolution.py`) adds the papers a reviewer
 called primary in the tab (doi_source `primary_paper_review`), next to
-find_reuse's confirmed list. A not_primary call in the tab also overrides
-that list. The exclusion list still wins over both.
+find_reuse's confirmed list. A not_primary or unsure call in the tab also
+overrides that list: only a paper called primary is on the site. The
+exclusion list still wins over both.
 
 The daily mapping run only maps new datasets, so `primary_paper_apply`
 (daily 07:00 UTC, paused at creation) finds confirmed datasets whose confirmed
@@ -270,6 +274,33 @@ What gets stamped:
   error; a new call on the dataset starts the count again.
 - The stamp is the time the run chose its datasets, not the time it finished,
   so a paper confirmed while the run was mapping is applied by the next run.
+
+### Taking a paper off the site again
+
+A mapping run only adds papers, so the same DAG removes the ones the reviews
+no longer confirm, before it maps (`remove_unconfirmed`;
+`utils.primary_paper_reviews.papers_to_unmap` and `unmap_papers`):
+
+- **Which papers:** rows of `dandi_paper_map` whose doi_source is
+  `primary_paper_review` or `find_reuse_review`, on a dataset that has a
+  review row, that the resolver would no longer return. For a paper confirmed
+  in the tab that is any call other than primary, a cleared call included.
+  For a paper from find_reuse's list it is a not_primary or unsure call;
+  clearing the imported call changes nothing, because the list still confirms
+  it. A paper the archive's own metadata names is never removed here.
+- **What is deleted:** the mapping, its citation links and their reuse
+  labels (the delete order of `utils/dandi_primary_fix.py`). The candidate
+  row and its call stay, so the search never proposes the paper again.
+- **The record:** one row per removal in `primary_paper_removals`: the paper,
+  the call, who made it and when, when it was removed and by which run, and
+  how many citation links and labels went with it. The review tab shows
+  "Taken off the site" on the paper.
+- **The dataset:** left with no paper, it goes back to unmapped (`papers`
+  NULL) and the mapping run that follows settles it as having none. Confirming
+  the paper again maps it again, and its citations are fetched and classified
+  afresh.
+- A paper confirmed again between `select` and `remove_unconfirmed` is left
+  alone.
 
 DANDI only for now: the other archives' resolvers don't read the review
 table.

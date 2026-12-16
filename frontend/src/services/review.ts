@@ -124,11 +124,24 @@ export interface ReviewListItem {
   searched_at: string | null;
   reviewed_by: string | null;
   reviewed_at: string | null;
+  /**
+   * Set only when the list is filtered by a call: the latest paper with that
+   * call, who made it and when, how many of the dataset's papers have it, and
+   * how many of those have been taken off the site.
+   */
+  called_doi?: string | null;
+  called_title?: string | null;
+  called_by?: string | null;
+  called_at?: string | null;
+  called_papers?: number | null;
+  called_removed?: number | null;
 }
 
 export interface ReviewList {
   tables_missing: boolean;
   counts: Partial<Record<ReviewStatus, number>>;
+  /** Datasets with at least one paper called primary / not_primary / unsure. */
+  call_counts?: Partial<Record<ReviewCall, number>>;
   /** Reviews per archive, over every status. */
   archive_counts?: Record<string, number>;
   total: number;
@@ -153,6 +166,8 @@ export interface ReviewCandidate {
   reviewed_by: string | null;
   reviewed_at: string | null;
   review_note: string | null;
+  /** When the daily apply run took this paper off the site (its call was no longer primary). */
+  removed_at?: string | null;
 }
 
 export interface ReviewDetail {
@@ -190,6 +205,8 @@ const one = (source: string, id: string) => `${base}/${encodeURIComponent(source
 export function fetchReviews(params: {
   source?: string;
   statuses?: ReviewStatus[];
+  /** Only datasets with a paper that has this call. */
+  call?: ReviewCall | null;
   search?: string;
   sort?: 'status' | 'confidence' | 'reviewed' | 'dataset';
   limit?: number;
@@ -198,6 +215,7 @@ export function fetchReviews(params: {
   const q = new URLSearchParams();
   q.set('source', params.source || 'DANDI');
   if (params.statuses?.length) q.set('status', params.statuses.join(','));
+  if (params.call) q.set('call', params.call);
   if (params.search?.trim()) q.set('search', params.search.trim());
   if (params.sort && params.sort !== 'status') q.set('sort', params.sort);
   if (params.limit) q.set('limit', String(params.limit));

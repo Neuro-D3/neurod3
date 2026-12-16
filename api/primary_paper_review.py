@@ -7,7 +7,10 @@ The weekly ``primary_paper_search`` DAG writes one row per dataset to
 the schema). Here a signed-in reviewer reads them and records a call per
 paper: primary, not_primary or unsure. A confirmed paper is picked up by the
 ``primary_paper_apply`` DAG, which maps the dataset again so the paper and its
-citations land in the paper-mapping tables.
+citations land in the paper-mapping tables. The same DAG takes a paper off
+the site once its call is no longer primary and logs it in
+``primary_paper_removals``; the list's ``call`` filter and each candidate's
+``removed_at`` show those.
 
 Every endpoint needs an allowlisted GitHub sign-in (auth.require_reviewer).
 """
@@ -32,6 +35,7 @@ logger = logging.getLogger(__name__)
 
 REVIEWS_TABLE = "primary_paper_reviews"
 CANDIDATES_TABLE = "primary_paper_candidates"
+REMOVALS_TABLE = "primary_paper_removals"
 
 # Same names as airflow/dags/utils/primary_paper_reviews.py.
 CALL_PRIMARY, CALL_NOT_PRIMARY, CALL_UNSURE = "primary", "not_primary", "unsure"
@@ -139,6 +143,13 @@ def _tables_exist(cursor) -> bool:
     return bool(row and row["r"] and row["c"])
 
 
+def _removals_exist(cursor) -> bool:
+    """The removal log is created by the next primary_paper_apply run after a deploy."""
+    cursor.execute("SELECT to_regclass(%s) IS NOT NULL AS ok", (f"public.{REMOVALS_TABLE}",))
+    row = cursor.fetchone()
+    return bool(row and row["ok"])
+
+
 def _dataset_table(cursor, source: str) -> Optional[str]:
     table = DATASET_TABLES[source]
     cursor.execute("SELECT to_regclass(%s) IS NOT NULL AS ok", (f"public.{table}",))
@@ -179,6 +190,8 @@ SORTS = {
 def list_reviews(
     source: str = Query("DANDI", description="An archive, or 'all'"),
     status: Optional[str] = Query(None, description="Comma-separated statuses"),
+    call: Optional[str] = Query(None, description="Only datasets with a paper called this: "
+                                                  "primary | not_primary | unsure"),
     search: Optional[str] = Query(None),
     limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
@@ -189,9 +202,12 @@ def list_reviews(
     if sort not in SORTS:
         raise HTTPException(status_code=422, detail=f"sort must be one of {', '.join(SORTS)}")
     statuses = [s.strip() for s in (status or "").split(",") if s.strip()]
+    if call is not None and call not in CALLS:
+        raise HTTPException(status_code=422, detail=f"call must be one of {', '.join(CALLS)}")
     with _conn() as conn, conn.cursor(row_factory=dict_row) as cursor:
         if not _tables_exist(cursor):
-            return {"tables_missing": True, "counts": {}, "archive_counts": {}, "total": 0, "items": []}
+            return {"tables_missing": True, "counts": {}, "call_counts": {}, "archive_counts": {}, "total": 0,
+                    "items": []}
         # The archives' dataset rows, for titles and search, as one (source, dataset_id, j) set.
         parts = []
         for src in sources:
@@ -210,6 +226,15 @@ def list_reviews(
         cursor.execute(f"SELECT status, COUNT(*)::int AS n FROM {REVIEWS_TABLE} WHERE source = ANY(%s) GROUP BY status",
                        (sources,))
         counts = {row["status"]: row["n"] for row in cursor.fetchall()}
+        # Datasets with at least one paper called primary / not_primary / unsure.
+        cursor.execute(
+            f"""
+            SELECT review_call, COUNT(DISTINCT (source, dataset_id))::int AS n FROM {CANDIDATES_TABLE}
+            WHERE source = ANY(%s) AND review_call IS NOT NULL GROUP BY review_call
+            """,
+            (sources,),
+        )
+        call_counts = {row["review_call"]: row["n"] for row in cursor.fetchall()}
         cursor.execute(f"SELECT source, COUNT(*)::int AS n FROM {REVIEWS_TABLE} GROUP BY source")
         archive_counts = {src: 0 for src in DATASET_TABLES}
         archive_counts.update({row["source"]: row["n"] for row in cursor.fetchall()})
@@ -219,6 +244,31 @@ def list_reviews(
         if statuses:
             where.append("r.status = ANY(%(statuses)s)")
             params["statuses"] = statuses
+        # With a call filter each row also says which paper got that call (the
+        # latest one), who made it and when, how many papers have it, and how
+        # many of those primary_paper_apply has taken off the site.
+        called_cols = ("NULL::text AS called_doi, NULL::text AS called_title, NULL::text AS called_by, "
+                       "NULL::timestamptz AS called_at, NULL::int AS called_papers, NULL::int AS called_removed")
+        called_join = ""
+        if call:
+            where.append(f"EXISTS (SELECT 1 FROM {CANDIDATES_TABLE} k WHERE k.source = r.source "
+                         f"AND k.dataset_id = r.dataset_id AND k.review_call = %(call)s)")
+            params["call"] = call
+            removed = (f"(SELECT COUNT(DISTINCT lower(x.doi))::int FROM {REMOVALS_TABLE} x "
+                       f"JOIN {CANDIDATES_TABLE} k ON k.source = x.source AND k.dataset_id = x.dataset_id "
+                       f"AND lower(k.doi) = lower(x.doi) AND k.review_call = %(call)s "
+                       f"WHERE x.source = r.source AND x.dataset_id = r.dataset_id)"
+                       if _removals_exist(cursor) else "0")
+            called_cols = (f"cl.doi AS called_doi, cl.title AS called_title, cl.reviewed_by AS called_by, "
+                           f"cl.reviewed_at AS called_at, cl.n AS called_papers, {removed} AS called_removed")
+            called_join = f"""
+            LEFT JOIN LATERAL (
+                SELECT c.doi, COALESCE(c.title, {papers_title}) AS title, c.reviewed_by, c.reviewed_at,
+                       COUNT(*) OVER ()::int AS n
+                FROM {CANDIDATES_TABLE} c
+                WHERE c.source = r.source AND c.dataset_id = r.dataset_id AND c.review_call = %(call)s
+                ORDER BY c.reviewed_at DESC NULLS LAST, c.doi LIMIT 1
+            ) cl ON TRUE"""
         if search and search.strip():
             where.append(f"(r.dataset_id ILIKE %(q)s OR {ds_json}->>'title' ILIKE %(q)s "
                          f"OR EXISTS (SELECT 1 FROM {CANDIDATES_TABLE} q WHERE q.source = r.source "
@@ -241,9 +291,11 @@ def list_reviews(
                      ORDER BY c.reviewed_at DESC NULLS LAST LIMIT 1) AS confirmed_doi,
                    (SELECT COALESCE(c.title, {papers_title}) FROM {CANDIDATES_TABLE} c
                      WHERE c.source = r.source AND c.dataset_id = r.dataset_id AND c.review_call = 'primary'
-                     ORDER BY c.reviewed_at DESC NULLS LAST LIMIT 1) AS confirmed_title
+                     ORDER BY c.reviewed_at DESC NULLS LAST LIMIT 1) AS confirmed_title,
+                   {called_cols}
             FROM {REVIEWS_TABLE} r
             {ds_join}
+            {called_join}
             LEFT JOIN {CANDIDATES_TABLE} ch
               ON ch.source = r.source AND ch.dataset_id = r.dataset_id AND lower(ch.doi) = lower(r.choice_doi)
             WHERE {where_sql}
@@ -253,7 +305,8 @@ def list_reviews(
             params,
         )
         items = [_jsonable(row) for row in cursor.fetchall()]
-    return {"tables_missing": False, "counts": counts, "archive_counts": archive_counts, "total": total, "items": items}
+    return {"tables_missing": False, "counts": counts, "call_counts": call_counts, "archive_counts": archive_counts,
+            "total": total, "items": items}
 
 
 def _detail(cursor, source: str, dataset_id: str) -> Dict[str, Any]:
@@ -282,6 +335,18 @@ def _detail(cursor, source: str, dataset_id: str) -> Dict[str, Any]:
         (source, dataset_id),
     )
     candidates = [_jsonable(c) for c in cursor.fetchall()]
+    # When primary_paper_apply took a paper off the site. A paper called
+    # primary again is back on it (or will be), so its old removal is not shown.
+    removed_at: Dict[str, Any] = {}
+    if _removals_exist(cursor):
+        cursor.execute(
+            f"SELECT lower(doi) AS doi, max(removed_at) AS removed_at FROM {REMOVALS_TABLE} "
+            "WHERE source = %s AND dataset_id = %s GROUP BY lower(doi)",
+            (source, dataset_id),
+        )
+        removed_at = {r["doi"]: r["removed_at"].isoformat() for r in cursor.fetchall()}
+    for c in candidates:
+        c["removed_at"] = None if c["review_call"] == CALL_PRIMARY else removed_at.get(c["doi"].lower())
     review = _jsonable(review)
     for k in ("usage", "telemetry"):
         review.pop(k, None)

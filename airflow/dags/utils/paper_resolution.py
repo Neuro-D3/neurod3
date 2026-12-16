@@ -191,7 +191,8 @@ def resolve_papers_for_dandiset(
     - papers a reviewer confirmed for the dandiset: utils/confirmed_primary_papers.py
       and the review tab's calls (`reviewed_calls`, from
       utils.primary_paper_reviews.reviewed_paper_calls: {"primary": {doi},
-      "not_primary": {doi}}). A not_primary call there overrides the file.
+      "not_primary": {doi}, "unsure": {doi}}). A not_primary or unsure call
+      there overrides the file: only a paper called primary is returned.
 
     EXCLUDED_PRIMARY_PAPERS are left out whatever the source.
     """
@@ -301,7 +302,7 @@ def resolve_papers_for_dandiset(
     # 3) papers a reviewer confirmed for this dandiset: the find_reuse review file
     #    (utils/confirmed_primary_papers.py), then the review tab's calls.
     reviewed_calls = reviewed_calls or {}
-    rejected = {d.lower() for d in reviewed_calls.get("not_primary", ())}
+    rejected = {d.lower() for call in ("not_primary", "unsure") for d in reviewed_calls.get(call, ())}
     confirmed = [(d, CONFIRMED_SOURCE) for d in CONFIRMED_PRIMARY_PAPERS.get(dandiset_id, {})]
     confirmed += [(d, REVIEW_TAB_SOURCE) for d in sorted(reviewed_calls.get("primary", ()))]
     for doi, confirmed_source in confirmed:

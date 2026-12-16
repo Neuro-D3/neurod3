@@ -247,7 +247,8 @@ def test_reviewed_paper_calls_for_the_resolver(cur):
     _save(cur, "000003", _result())
     _call(cur, "000003", "10.1/a", "unsure")
     calls = R.reviewed_paper_calls(cur, "DANDI", ["000001", "000003", "000099"])
-    assert calls == {"000001": {"primary": {"10.1/a"}, "not_primary": {"10.1/b"}}}
+    assert calls == {"000001": {"primary": {"10.1/a"}, "not_primary": {"10.1/b"}, "unsure": set()},
+                     "000003": {"primary": set(), "not_primary": set(), "unsure": {"10.1/a"}}}
     assert R.reviewed_paper_calls(cur, "DANDI", []) == {}
 
 
@@ -318,8 +319,125 @@ def test_apply_gives_up_after_max_attempts(cur):
     assert R.count_apply_attempt(cur, "DANDI", []) == []
 
 
+# ── Papers a review no longer confirms come off the site ──
+
+
+def _site(cur, mapped):
+    """The site's tables, with two citation links and one reuse label per mapped (dataset, DOI, doi_source)."""
+    cur.execute(
+        """
+        ALTER TABLE dandi_dataset ADD COLUMN papers INT;
+        CREATE TABLE dandi_paper_map (id SERIAL, dandi_id TEXT, paper_doi TEXT, doi_source TEXT);
+        CREATE TABLE dandi_paper_citations (id SERIAL, dandi_id TEXT, primary_paper_doi TEXT, citing_paper_doi TEXT);
+        CREATE TABLE dandi_paper_citation_classifications (id SERIAL, dandi_id TEXT, primary_paper_doi TEXT,
+            citing_paper_doi TEXT, classification TEXT);
+        """
+    )
+    for ds, doi, doi_source in mapped:
+        cur.execute("INSERT INTO dandi_paper_map (dandi_id, paper_doi, doi_source) VALUES (%s, %s, %s)",
+                    (ds, doi, doi_source))
+        cur.execute("INSERT INTO dandi_paper_citations (dandi_id, primary_paper_doi, citing_paper_doi) "
+                    "VALUES (%s, %s, '10.9/x'), (%s, %s, '10.9/y')", (ds, doi, ds, doi))
+        cur.execute("INSERT INTO dandi_paper_citation_classifications (dandi_id, primary_paper_doi, citing_paper_doi, "
+                    "classification) VALUES (%s, %s, '10.9/x', 'REUSE')", (ds, doi))
+    cur.execute("UPDATE dandi_dataset d SET papers = (SELECT count(*) FROM dandi_paper_map m "
+                "WHERE m.dandi_id = d.dataset_id), dataset_status = 'mapped' "
+                "WHERE EXISTS (SELECT 1 FROM dandi_paper_map m WHERE m.dandi_id = d.dataset_id)")
+
+
+def _on_site(cur, ds):
+    out = []
+    for table, col in (("dandi_paper_map", "paper_doi"), ("dandi_paper_citations", "primary_paper_doi"),
+                       ("dandi_paper_citation_classifications", "primary_paper_doi")):
+        cur.execute(f"SELECT lower({col}), count(*) FROM {table} WHERE dandi_id = %s GROUP BY 1 ORDER BY 1", (ds,))
+        out.append(cur.fetchall())
+    return out
+
+
+def _dataset(cur, ds):
+    cur.execute("SELECT papers, dataset_status FROM dandi_dataset WHERE dataset_id = %s", (ds,))
+    return cur.fetchone()
+
+
+def test_a_paper_called_not_primary_is_taken_off_the_site(cur):
+    _save(cur, "000001", _result())
+    _call(cur, "000001", "10.1/a", "primary")
+    # 10.1/a is on the site because the reviewer confirmed it; 10.1/meta because DANDI's metadata names it.
+    _site(cur, [("000001", "10.1/A", "primary_paper_review"), ("000001", "10.1/meta", "relatedResource")])
+    assert R.papers_to_unmap(cur, "DANDI") == []  # still called primary
+
+    _call(cur, "000001", "10.1/a", "not_primary", who="nate")
+    todo = R.papers_to_unmap(cur, "DANDI")
+    assert [(p["dataset_id"], p["doi"], p["doi_source"], p["review_call"], p["called_by"]) for p in todo] == [
+        ("000001", "10.1/A", "primary_paper_review", "not_primary", "nate")]
+    assert todo[0]["called_at"] is not None
+
+    removed = R.unmap_papers(cur, "DANDI", todo, "run9")
+    assert [(p["doi"], p["citations"], p["classifications"]) for p in removed] == [("10.1/A", 2, 1)]
+    # The paper, its citation links and their label are gone; the metadata's paper is untouched.
+    assert _on_site(cur, "000001") == [[("10.1/meta", 1)], [("10.1/meta", 2)], [("10.1/meta", 1)]]
+    assert _dataset(cur, "000001") == (1, "mapped")
+    cur.execute("SELECT dataset_id, doi, doi_source, review_call, called_by, called_at IS NOT NULL, citations, "
+                "classifications, run_id, removed_at IS NOT NULL FROM primary_paper_removals")
+    assert cur.fetchall() == [("000001", "10.1/A", "primary_paper_review", "not_primary", "nate", True, 2, 1,
+                               "run9", True)]
+    # The call stays, so the search never proposes the paper again, and nothing is left to do.
+    assert "10.1/a" in R.rejected_dois(cur, "DANDI", "000001")
+    assert R.papers_to_unmap(cur, "DANDI") == []
+    assert R.unmap_papers(cur, "DANDI", [], "run9") == []
+
+
+def test_a_dataset_left_without_a_paper_goes_back_to_unmapped(cur):
+    for ds in ("000001", "000003"):
+        _save(cur, ds, _result())
+        _call(cur, ds, "10.1/a", "primary")
+    _site(cur, [("000001", "10.1/a", "primary_paper_review"), ("000003", "10.1/a", "primary_paper_review")])
+    _call(cur, "000001", "10.1/a", "unsure", who="nate")  # unsure: only a paper called primary is on the site
+    cur.execute("UPDATE primary_paper_candidates SET review_call = NULL, reviewed_by = NULL, reviewed_at = NULL "
+                "WHERE dataset_id = '000003' AND doi = '10.1/a'")  # the call was cleared
+    todo = R.papers_to_unmap(cur, "DANDI")
+    assert [(p["dataset_id"], p["review_call"], p["called_by"]) for p in todo] == [
+        ("000001", "unsure", "nate"), ("000003", None, None)]
+    R.unmap_papers(cur, "DANDI", todo, "run9")
+    assert _on_site(cur, "000001") == [[], [], []] and _on_site(cur, "000003") == [[], [], []]
+    # papers NULL, not 0: the next mapping run resolves the dataset again and settles it.
+    assert _dataset(cur, "000001") == (None, "pending") and _dataset(cur, "000003") == (None, "pending")
+
+
+def test_an_imported_paper_stays_until_a_reviewer_overrules_it(cur):
+    """000020's paper comes from find_reuse's review file, which the resolver reads on every run."""
+    R.seed_find_reuse_review(cur)
+    doi = "10.1016/j.cell.2020.09.057"
+    _site(cur, [("000020", "10.1016/J.CELL.2020.09.057", "find_reuse_review")])
+    assert R.papers_to_unmap(cur, "DANDI") == []
+    # Clearing the imported call does not take it off: the file still confirms it.
+    cur.execute("UPDATE primary_paper_candidates SET review_call = NULL WHERE dataset_id = '000020'")
+    assert R.papers_to_unmap(cur, "DANDI") == []
+    _call(cur, "000020", doi, "not_primary", who="nate")
+    todo = R.papers_to_unmap(cur, "DANDI")
+    assert [(p["doi"], p["doi_source"], p["review_call"], p["called_by"]) for p in todo] == [
+        ("10.1016/J.CELL.2020.09.057", "find_reuse_review", "not_primary", "nate")]
+    R.unmap_papers(cur, "DANDI", todo, "run9")
+    assert _on_site(cur, "000020") == [[], [], []]
+
+
+def test_only_review_sourced_papers_of_reviewed_datasets_are_taken_off(cur):
+    _save(cur, "000001", _result())
+    _call(cur, "000001", "10.1/a", "not_primary")
+    _save(cur, "000003", _result())
+    _site(cur, [
+        ("000001", "10.1/a", "relatedResource"),          # called not primary, but DANDI's metadata names it
+        ("000002", "10.1/z", "primary_paper_review"),     # no review row for the dataset: not ours to judge
+        ("000003", "10.1/gone", "primary_paper_review"),  # reviewed dataset, the paper's candidate row is gone
+    ])
+    assert [(p["dataset_id"], p["doi"], p["review_call"]) for p in R.papers_to_unmap(cur, "DANDI")] == [
+        ("000003", "10.1/gone", None)]
+    assert R.papers_to_unmap(cur, "OpenNeuro") == []
+
+
 def test_review_helpers_without_tables(cur):
     cur.execute(f"DROP TABLE {R.CANDIDATES_TABLE}")
     assert R.reviewed_paper_calls(cur, "DANDI", ["000001"]) == {}
     assert R.datasets_to_apply(cur, "DANDI") == []
     assert R.unmapped_confirmations(cur, "DANDI", ["000001"]) == {}
+    assert R.papers_to_unmap(cur, "DANDI") == []

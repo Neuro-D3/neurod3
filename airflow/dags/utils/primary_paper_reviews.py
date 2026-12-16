@@ -21,11 +21,15 @@ paper called not_primary is never proposed again for that dataset.
 
 ``primary_paper_search_runs``: one row per DAG run.
 
+``primary_paper_removals``: one row per paper ``primary_paper_apply`` took off
+the site because its review no longer calls it primary: the call, who made it
+and when, and how many citation links and reuse labels went with it.
+
 find_reuse's review (utils/find_reuse_review_calls.py) and the DANDI
 resolver's exclusion list are loaded as reviewed candidates, so Ben's calls
 count and known-wrong papers are never proposed.
 Nothing here writes a dataset's primary paper; confirmations are applied by the
-DANDI resolver (phase 2b).
+DANDI resolver (phase 2b). Taking one off again is ``unmap_papers``.
 """
 
 from __future__ import annotations
@@ -53,6 +57,7 @@ logger = logging.getLogger(__name__)
 REVIEWS_TABLE = "primary_paper_reviews"
 CANDIDATES_TABLE = "primary_paper_candidates"
 RUNS_TABLE = "primary_paper_search_runs"
+REMOVALS_TABLE = "primary_paper_removals"
 
 STATUS_PROPOSED = "proposed"
 STATUS_NONE_CHOSEN = "none_chosen"
@@ -143,6 +148,23 @@ CREATE TABLE IF NOT EXISTS {RUNS_TABLE} (
     telemetry JSONB,
     failed_batches TEXT[]
 );
+
+CREATE TABLE IF NOT EXISTS {REMOVALS_TABLE} (
+    id SERIAL PRIMARY KEY,
+    source TEXT NOT NULL,
+    dataset_id TEXT NOT NULL,
+    doi TEXT NOT NULL,
+    doi_source TEXT,
+    review_call TEXT,
+    called_by TEXT,
+    called_at TIMESTAMPTZ,
+    call_note TEXT,
+    citations INTEGER NOT NULL DEFAULT 0,
+    classifications INTEGER NOT NULL DEFAULT 0,
+    run_id TEXT,
+    removed_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_primary_paper_removals_dataset ON {REMOVALS_TABLE} (source, dataset_id);
 """
 
 
@@ -469,22 +491,22 @@ def _review_tables_exist(cursor) -> bool:
 
 def reviewed_paper_calls(cursor, source: str, dataset_ids: Sequence[str]) -> Dict[str, Dict[str, set]]:
     """
-    A person's primary / not_primary calls per dataset, for the resolver:
-    {dataset_id: {"primary": {doi}, "not_primary": {doi}}}. Unsure calls and
-    uncalled papers are left out. Empty when the review tables don't exist.
+    A person's calls per dataset, for the resolver:
+    {dataset_id: {"primary": {doi}, "not_primary": {doi}, "unsure": {doi}}}.
+    Uncalled papers are left out. Empty when the review tables don't exist.
     """
     if not dataset_ids or not _review_tables_exist(cursor):
         return {}
     cursor.execute(
         f"""
         SELECT dataset_id, lower(doi), review_call FROM {CANDIDATES_TABLE}
-        WHERE source = %s AND dataset_id = ANY(%s) AND review_call IN (%s, %s)
+        WHERE source = %s AND dataset_id = ANY(%s) AND review_call = ANY(%s)
         """,
-        (source, list(dataset_ids), CALL_PRIMARY, CALL_NOT_PRIMARY),
+        (source, list(dataset_ids), list(REVIEW_CALLS_ALLOWED)),
     )
     out: Dict[str, Dict[str, set]] = {}
     for ds, doi, call in cursor.fetchall():
-        out.setdefault(str(ds), {CALL_PRIMARY: set(), CALL_NOT_PRIMARY: set()})[call].add(doi)
+        out.setdefault(str(ds), {c: set() for c in REVIEW_CALLS_ALLOWED})[call].add(doi)
     return out
 
 
@@ -590,3 +612,118 @@ def mark_applied(cursor, source: str, dataset_ids: Sequence[str], run_id: str, a
         (applied_at, run_id, source, list(dataset_ids)),
     )
     return cursor.rowcount
+
+
+# ───────────────────── Papers a review no longer confirms ─────────────────────
+
+
+def _review_sources() -> tuple:
+    """doi_source of a map row that is there only because a review confirmed the paper."""
+    from utils.paper_resolution import CONFIRMED_SOURCE, REVIEW_TAB_SOURCE  # heavier import; only needed here
+    return (CONFIRMED_SOURCE, REVIEW_TAB_SOURCE)
+
+
+def _resolver_keeps(dataset_id: str, calls: Dict[str, set]) -> set:
+    """
+    The DOIs (lowercase) the DANDI resolver still takes from the reviews of a
+    dataset: the find_reuse review file's, unless the review tab calls the
+    paper not_primary or unsure, and the review tab's primary calls. The same
+    rule as utils/paper_resolution.resolve_papers_for_dandiset.
+    """
+    from utils.paper_resolution import CONFIRMED_PRIMARY_PAPERS  # heavier import; only needed here
+
+    rejected = {d.lower() for call in (CALL_NOT_PRIMARY, CALL_UNSURE) for d in calls.get(call, ())}
+    kept = set()
+    for doi in list(CONFIRMED_PRIMARY_PAPERS.get(dataset_id, {})) + sorted(calls.get(CALL_PRIMARY, ())):
+        doi = (normalize_doi(doi) or "").lower()
+        if doi and doi not in rejected:
+            kept.add(doi)
+    return kept
+
+
+def papers_to_unmap(cursor, source: str) -> List[Dict[str, Any]]:
+    """
+    Papers that are in the paper map only because a review confirmed them
+    (doi_source find_reuse_review or primary_paper_review) and that the
+    reviews no longer confirm: the paper was called not primary or unsure, or
+    its primary call was cleared. Each: dataset_id, doi, doi_source and the
+    call as it stands (review_call, called_by, called_at, call_note; all None
+    when the paper has no call).
+
+    A paper the archive's own metadata names is never listed, and neither is
+    a dataset that has no review row. DANDI only: the other archives' maps
+    hold no review-sourced papers.
+    """
+    if source != "DANDI" or not _review_tables_exist(cursor):
+        return []
+    _, map_table, id_col = SOURCE_TABLES[source]
+    if "doi_source" not in {c.lower() for c in _existing_columns(cursor, map_table)}:
+        return []
+    cursor.execute(
+        f"""
+        SELECT m.{id_col}::text, m.paper_doi, m.doi_source
+        FROM {map_table} m
+        JOIN {REVIEWS_TABLE} r ON r.source = %s AND r.dataset_id = m.{id_col}::text
+        WHERE m.doi_source = ANY(%s)
+        ORDER BY 1, 2
+        """,
+        (source, list(_review_sources())),
+    )
+    mapped = cursor.fetchall()
+    if not mapped:
+        return []
+    datasets = sorted({ds for ds, _doi, _src in mapped})
+    calls = reviewed_paper_calls(cursor, source, datasets)
+    cursor.execute(
+        f"""
+        SELECT dataset_id, lower(doi), review_call, reviewed_by, reviewed_at, review_note
+        FROM {CANDIDATES_TABLE} WHERE source = %s AND dataset_id = ANY(%s)
+        """,
+        (source, datasets),
+    )
+    exact: Dict[tuple, Dict[str, Any]] = {}
+    readable: Dict[tuple, Dict[str, Any]] = {}
+    for ds, doi, call, who, when, note in cursor.fetchall():
+        record = {"review_call": call, "called_by": who, "called_at": when, "call_note": note}
+        exact[(ds, doi)] = record
+        readable.setdefault((ds, (normalize_doi(doi) or doi).lower()), record)
+    out = []
+    for ds, doi, doi_source in mapped:
+        key = (ds, (doi or "").lower())
+        if key[1] in _resolver_keeps(ds, calls.get(ds, {})):
+            continue
+        record = exact.get(key) or readable.get(key) or {}
+        out.append({"dataset_id": ds, "doi": doi, "doi_source": doi_source,
+                    **{k: record.get(k) for k in ("review_call", "called_by", "called_at", "call_note")}})
+    return out
+
+
+def unmap_papers(cursor, source: str, papers: Sequence[Dict[str, Any]], run_id: Optional[str]) -> List[Dict[str, Any]]:
+    """
+    Take these papers (rows of ``papers_to_unmap``) off the site: delete each
+    one's mapping, its citation links and their reuse labels, and write a row
+    to ``primary_paper_removals``. The candidate row and its call stay, so the
+    paper is never proposed again. A dataset left with no paper goes back to
+    unmapped for the next mapping run to settle. Returns the papers with the
+    rows deleted (``citations``, ``classifications``).
+    """
+    if not papers or source != "DANDI":
+        return []
+    from utils.dandi_primary_fix import delete_pairs, reset_paper_counts  # heavier import; only needed here
+
+    deleted = delete_pairs(cursor, [(p["dataset_id"], p["doi"]) for p in papers])
+    removed = []
+    for p in papers:
+        counts = deleted[(p["dataset_id"], p["doi"])]
+        cursor.execute(
+            f"""
+            INSERT INTO {REMOVALS_TABLE} (source, dataset_id, doi, doi_source, review_call, called_by, called_at,
+                                          call_note, citations, classifications, run_id)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            """,
+            (source, p["dataset_id"], p["doi"], p.get("doi_source"), p.get("review_call"), p.get("called_by"),
+             p.get("called_at"), p.get("call_note"), counts["citations"], counts["classifications"], run_id),
+        )
+        removed.append({**p, "citations": counts["citations"], "classifications": counts["classifications"]})
+    reset_paper_counts(cursor, {p["dataset_id"] for p in papers})
+    return removed

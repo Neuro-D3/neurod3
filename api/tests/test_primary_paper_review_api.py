@@ -214,6 +214,48 @@ def test_no_primary_paper(client):
     assert client.post("/api/reviews/primary-papers/DANDI/000001/no-primary-paper", json={}).status_code == 409
 
 
+REMOVALS = """
+CREATE TABLE primary_paper_removals (
+    id SERIAL PRIMARY KEY, source TEXT NOT NULL, dataset_id TEXT NOT NULL, doi TEXT NOT NULL, doi_source TEXT,
+    review_call TEXT, called_by TEXT, called_at TIMESTAMPTZ, call_note TEXT,
+    citations INTEGER NOT NULL DEFAULT 0, classifications INTEGER NOT NULL DEFAULT 0, run_id TEXT,
+    removed_at TIMESTAMPTZ NOT NULL DEFAULT now());
+INSERT INTO primary_paper_removals (source, dataset_id, doi, review_call, called_by) VALUES
+  ('DANDI', '000001', '10.1000/B', 'not_primary', 'naterose');
+"""
+
+
+def test_call_filter_lists_the_papers_called_not_primary(client, db):
+    url = "/api/reviews/primary-papers"
+    # 000001 has one paper confirmed and another called not primary: it is confirmed, and still listed here.
+    client.post(f"{url}/DANDI/000001/calls", json={"doi": "10.1000/a", "call": "primary"})
+    client.post(f"{url}/DANDI/000001/calls", json={"doi": "10.1000/b", "call": "not_primary", "note": "A review"})
+    r = client.get(url, params={"call": "not_primary"}).json()
+    assert r["call_counts"] == {"primary": 1, "not_primary": 1}
+    assert r["total"] == 1
+    item = r["items"][0]
+    assert (item["dataset_id"], item["status"]) == ("000001", "confirmed")
+    assert (item["called_doi"], item["called_title"], item["called_by"]) == ("10.1000/b", "A related review", "naterose")
+    assert item["called_at"] and (item["called_papers"], item["called_removed"]) == (1, 0)
+    # Without the filter the row carries no call columns; an unknown call is refused.
+    plain = client.get(url).json()["items"][0]
+    assert plain["called_doi"] is None and plain["called_papers"] is None
+    assert client.get(url, params={"call": "maybe"}).status_code == 422
+    assert client.get(url, params={"call": "unsure"}).json()["total"] == 0
+
+    # The apply run has taken 10.1000/b off the site.
+    with psycopg.connect(db) as conn:
+        conn.execute(REMOVALS)
+    assert client.get(url, params={"call": "not_primary"}).json()["items"][0]["called_removed"] == 1
+    d = client.get(f"{url}/DANDI/000001").json()
+    removed = {c["doi"]: c["removed_at"] for c in d["candidates"]}
+    assert removed["10.1000/a"] is None and removed["10.1000/b"]
+    # Called primary again: it goes back on the site, so the old removal is not shown.
+    d = client.post(f"{url}/DANDI/000001/calls", json={"doi": "10.1000/b", "call": "primary"}).json()
+    assert {c["doi"]: c["removed_at"] for c in d["candidates"]} == {"10.1000/a": None, "10.1000/b": None}
+    assert client.get(url, params={"call": "not_primary"}).json()["total"] == 0
+
+
 def test_dataset_people_leads_with_authors_and_drops_organisations():
     contributors = [
         {"name": "National Institutes of Health (NIH)", "roles": ["dcite:Funder"]},

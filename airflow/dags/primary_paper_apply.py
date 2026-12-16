@@ -1,26 +1,36 @@
 """
-Map datasets again after a reviewer confirms their primary paper.
+Bring the paper map in line with the primary-paper reviews.
 
 A reviewer confirms a paper in the "Primary paper review" tab of the Paper
 Mapping dashboard (``primary_paper_candidates.review_call = 'primary'``). The
 DANDI resolver reads those calls (utils/paper_resolution.py,
 ``reviewed_calls``), but the daily mapping run only maps datasets it has not
-mapped yet, so a confirmed dataset needs a targeted run. Daily, this DAG:
+mapped yet, so a confirmed dataset needs a targeted run. And a mapping run
+only adds papers: one a reviewer later calls not primary stays on the site
+until it is taken off here. Daily, this DAG:
 
   1. select      confirmed datasets whose confirmed paper is not in the paper
                  map yet and that were confirmed since they were last applied
-                 (utils.primary_paper_reviews.datasets_to_apply); skips the
-                 rest of the run when there are none;
-  2. map         runs ``dandi_paper_mapping`` on exactly those datasets and
-                 waits for it;
-  3. mark_applied  stamps ``applied_at`` on the datasets whose confirmed paper
+                 (utils.primary_paper_reviews.datasets_to_apply), and papers
+                 in the map only because a review confirmed them that the
+                 reviews no longer confirm (papers_to_unmap); skips the rest
+                 of the run when there are neither;
+  2. remove_unconfirmed  takes those papers off the site: the mapping, its
+                 citation links and their reuse labels, with a row in
+                 ``primary_paper_removals`` saying who made the call. A paper
+                 confirmed again since ``select`` is left alone;
+  3. map         runs ``dandi_paper_mapping`` on exactly those datasets and
+                 waits for it. A dataset left with no paper is settled as
+                 having none;
+  4. mark_applied  stamps ``applied_at`` on the datasets whose confirmed paper
                  is now in the map, or that the resolver refuses for good (its
-                 exclusion list). A dataset whose paper is still missing, say
+                 exclusion list), and on the ones that only had a paper taken
+                 off. A dataset whose paper is still missing, say
                  because the archive's API failed, is left for the next run,
                  up to MAX_APPLY_ATTEMPTS runs. The stamp is the time ``select``
                  chose the datasets, so a call made while this run was mapping
                  is picked up by the next one;
-  4. classify    when ``classify`` is on, runs ``paper_reuse_classification``
+  5. classify    when ``classify`` is on, runs ``paper_reuse_classification``
                  on the same datasets' new citations, up to
                  ``max_edges_per_run`` pairs.
 
@@ -62,6 +72,8 @@ from utils.primary_paper_reviews import (
     datasets_to_apply,
     ensure_review_tables,
     mark_applied,
+    papers_to_unmap,
+    unmap_papers,
     unmapped_confirmations,
 )
 
@@ -73,10 +85,14 @@ MAPPING_DAG_ID = "dandi_paper_mapping"
 CLASSIFICATION_DAG_ID = "paper_reuse_classification"
 SELECTED_XCOM = "{{ ti.xcom_pull(task_ids='select') }}"
 CUTOFF_KEY = "selected_at"
+REMOVALS_KEY = "to_remove"
 
 
 def select(**context) -> List[str]:
-    """The confirmed datasets to map (the mapping DAG's dataset_ids)."""
+    """
+    The datasets whose reviews changed (the mapping DAG's dataset_ids): a
+    confirmed paper to map, or a paper to take off the site.
+    """
     with get_db_connection() as conn:
         with conn.cursor() as cursor:
             ensure_review_tables(cursor)
@@ -85,15 +101,49 @@ def select(**context) -> List[str]:
             cursor.execute("SELECT clock_timestamp()")
             selected_at = cursor.fetchone()[0]
             todo = datasets_to_apply(cursor, SOURCE)
+            removals = papers_to_unmap(cursor, SOURCE)
         conn.commit()
-    context["ti"].xcom_push(key=CUTOFF_KEY, value=selected_at.isoformat())
-    if not todo:
-        raise AirflowSkipException("No confirmed primary papers waiting to be mapped")
+    ti = context["ti"]
+    ti.xcom_push(key=CUTOFF_KEY, value=selected_at.isoformat())
+    ti.xcom_push(key=REMOVALS_KEY, value=[[p["dataset_id"], p["doi"]] for p in removals])
+    if not todo and not removals:
+        raise AirflowSkipException("No confirmed primary paper waiting to be mapped and none to take off the site")
     for row in todo:
         logger.info("%s %s: confirmed %s by %s", SOURCE, row["dataset_id"], ", ".join(row["dois"]),
                     ", ".join(row["reviewers"]) or "?")
-    logger.info("Mapping %d %s datasets with newly confirmed primary papers", len(todo), SOURCE)
-    return [row["dataset_id"] for row in todo]
+    for p in removals:
+        logger.info("%s %s: %s is mapped but %s; it will be taken off the site", SOURCE, p["dataset_id"], p["doi"],
+                    _call_text(p))
+    logger.info("%s: %d datasets with newly confirmed primary papers, %d papers to take off the site",
+                SOURCE, len(todo), len(removals))
+    return sorted({row["dataset_id"] for row in todo} | {p["dataset_id"] for p in removals})
+
+
+def _call_text(paper: Dict[str, Any]) -> str:
+    """'called not_primary by naterose', or that nobody calls the paper primary any more."""
+    if not paper.get("review_call"):
+        return "no longer called primary"
+    return f"called {paper['review_call']} by {paper.get('called_by') or '?'}"
+
+
+def remove_unconfirmed(**context) -> int:
+    """Take the papers ``select`` listed off the site, unless confirmed again since."""
+    ti = context["ti"]
+    listed = {(ds, doi.lower()) for ds, doi in (ti.xcom_pull(task_ids="select", key=REMOVALS_KEY) or [])}
+    if not listed:
+        logger.info("No paper to take off the site")
+        return 0
+    with get_db_connection() as conn:
+        with conn.cursor() as cursor:
+            papers = [p for p in papers_to_unmap(cursor, SOURCE) if (p["dataset_id"], p["doi"].lower()) in listed]
+            removed = unmap_papers(cursor, SOURCE, papers, context["run_id"])
+        conn.commit()
+    for p in removed:
+        logger.info("%s %s: took %s off the site (%s): %d citation links and %d reuse labels deleted",
+                    SOURCE, p["dataset_id"], p["doi"], _call_text(p), p["citations"], p["classifications"])
+    logger.info("Took %d papers off the site; %d were confirmed again since they were listed",
+                len(removed), len(listed) - len(removed))
+    return len(removed)
 
 
 def apply_done(**context) -> int:
@@ -116,7 +166,8 @@ def apply_done(**context) -> int:
         else:
             logger.warning("%s %s: %s is confirmed but was not mapped by this run; the next run tries again",
                            SOURCE, ds, ", ".join(dois))
-    logger.info("Marked %d reviews applied (run %s): %d mapped or refused by the resolver, %d given up, %d left to retry",
+    logger.info("Marked %d reviews applied (run %s): %d settled (mapped, taken off, or refused by the resolver), "
+                "%d given up, %d left to retry",
                 n, run_id, len(done), len(gave_up), len(missing) - len(gave_up))
     return n
 
@@ -146,7 +197,8 @@ dag = DAG(
         "email_on_failure": False,
         "email_on_retry": False,
     },
-    description="Map datasets again after a reviewer confirms their primary paper, then classify the new citations",
+    description="Map datasets again after a reviewer confirms their primary paper, take un-confirmed papers off "
+                "the site, then classify the new citations",
     schedule="0 7 * * *",
     catchup=False,
     max_active_runs=1,
@@ -159,6 +211,8 @@ dag = DAG(
 )
 
 select_task = PythonOperator(task_id="select", python_callable=select, dag=dag)
+
+remove_task = PythonOperator(task_id="remove_unconfirmed", python_callable=remove_unconfirmed, dag=dag)
 
 map_task = TriggerDagRunOperator(
     task_id="map",
@@ -197,4 +251,4 @@ classify_task = TriggerDagRunOperator(
     dag=dag,
 )
 
-select_task >> map_task >> mark_task >> classify_check >> classify_task
+select_task >> remove_task >> map_task >> mark_task >> classify_check >> classify_task

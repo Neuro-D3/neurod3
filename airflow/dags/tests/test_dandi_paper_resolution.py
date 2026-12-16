@@ -120,6 +120,8 @@ def test_review_tab_rejection_overrides_the_find_reuse_file(monkeypatch):
     file_doi = next(iter(R.CONFIRMED_PRIMARY_PAPERS["000020"]))
     assert _resolve_with_calls(monkeypatch, "000020", None) == [(file_doi, R.CONFIRMED_SOURCE)]
     assert _resolve_with_calls(monkeypatch, "000020", {"not_primary": {file_doi.lower()}}) == []
+    # Unsure takes it off too: only a paper called primary is on the site.
+    assert _resolve_with_calls(monkeypatch, "000020", {"unsure": {file_doi.lower()}}) == []
 
 
 def test_review_tab_cannot_add_an_excluded_paper(monkeypatch):

@@ -117,8 +117,12 @@ const STATUS_TONE: Record<ReviewStatus, TagTone> = {
   rejected: 'mention',
 };
 
-/** The status filter: each group is a set of statuses. */
-const FILTERS: Array<{ key: string; label: string; statuses: ReviewStatus[] }> = [
+/**
+ * The status filter: each group is a set of statuses. A group with `call`
+ * lists instead the datasets that have a paper with that call, whatever
+ * their status.
+ */
+const FILTERS: Array<{ key: string; label: string; statuses: ReviewStatus[]; call?: ReviewCall }> = [
   { key: 'to_review', label: 'To review', statuses: ['proposed'] },
   // What the Paper Mapping card calls "waiting for admin review".
   { key: 'waiting', label: 'Waiting for review', statuses: ['proposed', 'unsure', 'none_chosen'] },
@@ -126,6 +130,9 @@ const FILTERS: Array<{ key: string; label: string; statuses: ReviewStatus[] }> =
   { key: 'unsure', label: 'Unsure', statuses: ['unsure'] },
   { key: 'confirmed', label: 'Confirmed', statuses: ['confirmed'] },
   { key: 'rejected', label: 'No primary paper', statuses: ['rejected'] },
+  // Every paper someone called not primary, with who called it, including
+  // on datasets that have another paper confirmed.
+  { key: 'not_primary', label: 'Papers called not primary', statuses: [], call: 'not_primary' },
   { key: 'error', label: 'Search failed', statuses: ['error'] },
   { key: 'all', label: 'All', statuses: [] },
 ];
@@ -311,6 +318,7 @@ function ReviewWorkspace({ login, onSignOut }: { login: string; onSignOut: () =>
   const [reloadKey, setReloadKey] = useState(0);
 
   const statuses = useMemo(() => FILTERS.find((f) => f.key === filter)?.statuses ?? [], [filter]);
+  const call = FILTERS.find((f) => f.key === filter)?.call ?? null;
 
   useEffect(() => setPage(0), [archive, filter, search, sort]);
 
@@ -318,7 +326,7 @@ function ReviewWorkspace({ login, onSignOut }: { login: string; onSignOut: () =>
     let cancelled = false;
     setListLoading(true);
     const t = window.setTimeout(() => {
-      fetchReviews({ source: archive, statuses, search, sort, limit: PAGE_SIZE, offset: page * PAGE_SIZE })
+      fetchReviews({ source: archive, statuses, call, search, sort, limit: PAGE_SIZE, offset: page * PAGE_SIZE })
         .then((r) => {
           if (cancelled) return;
           setList(r);
@@ -332,13 +340,15 @@ function ReviewWorkspace({ login, onSignOut }: { login: string; onSignOut: () =>
       cancelled = true;
       window.clearTimeout(t);
     };
-  }, [archive, statuses, search, sort, page, reloadKey]);
+  }, [archive, statuses, call, search, sort, page, reloadKey]);
 
   const counts = list?.counts ?? {};
   const countFor = (f: (typeof FILTERS)[number]) =>
-    f.statuses.length === 0
-      ? Object.values(counts).reduce((a, b) => a + (b || 0), 0)
-      : f.statuses.reduce((a, s) => a + (counts[s] || 0), 0);
+    f.call
+      ? list?.call_counts?.[f.call] ?? 0
+      : f.statuses.length === 0
+        ? Object.values(counts).reduce((a, b) => a + (b || 0), 0)
+        : f.statuses.reduce((a, s) => a + (counts[s] || 0), 0);
 
   const onChanged = useCallback(() => setReloadKey((k) => k + 1), []);
   const pages = Math.max(1, Math.ceil((list?.total ?? 0) / PAGE_SIZE));
@@ -551,9 +561,18 @@ function ReviewRow({
   showArchive: boolean;
   onSelect: () => void;
 }) {
+  // Filtered by a call: the row is about the paper that got the call, not the dataset's status.
+  const byCall = !!item.called_doi;
   const confirmed = item.status === 'confirmed';
-  const paper = confirmed ? item.confirmed_title || item.confirmed_doi : item.choice_title || item.choice_doi;
-  const called = ['confirmed', 'rejected', 'unsure'].includes(item.status);
+  const paper = byCall
+    ? item.called_title || item.called_doi
+    : confirmed
+      ? item.confirmed_title || item.confirmed_doi
+      : item.choice_title || item.choice_doi;
+  const called = byCall || ['confirmed', 'rejected', 'unsure'].includes(item.status);
+  const calledBy = byCall ? item.called_by : item.reviewed_by;
+  const calledAt = byCall ? item.called_at : item.reviewed_at;
+  const morePapers = byCall ? (item.called_papers ?? 1) - 1 : 0;
   return (
     <tr
       tabIndex={0}
@@ -574,20 +593,26 @@ function ReviewRow({
         {paper ? (
           <span className="line-clamp-2 leading-snug text-ink-2">
             {paper}
-            {item.choice_year && !confirmed ? <span className="text-muted"> ({item.choice_year})</span> : null}
+            {item.choice_year && !confirmed && !byCall ? <span className="text-muted"> ({item.choice_year})</span> : null}
+            {morePapers > 0 ? <span className="text-muted"> and {plural(morePapers, 'more paper', 'more papers')}</span> : null}
           </span>
         ) : (
           <span className="text-muted">{plural(item.candidates, 'candidate', 'candidates')}, no pick</span>
         )}
-        {item.choice_found_by?.length && item.status === 'proposed' ? (
+        {byCall && item.called_removed ? (
+          <span className="mt-0.5 block text-[11.5px] text-muted">
+            {item.called_removed === 1 && morePapers === 0 ? 'Taken off the site' : `${item.called_removed} taken off the site`}
+          </span>
+        ) : null}
+        {item.choice_found_by?.length && item.status === 'proposed' && !byCall ? (
           <span className="mt-0.5 block text-[11.5px] text-muted">
             {item.choice_found_by.map((f) => FOUND_BY_LABEL[f] || f).join(' · ')}
           </span>
         ) : null}
       </td>
       <td className="px-3 py-2.5 text-right tabular-nums text-ink-2">{item.confidence != null ? `${item.confidence}/10` : '—'}</td>
-      <td className="px-3 py-2.5">{called ? <Reviewer value={item.reviewed_by} /> : <span className="text-muted">—</span>}</td>
-      <td className="whitespace-nowrap px-4 py-2.5 text-muted">{called && item.reviewed_at ? formatDate(item.reviewed_at) : '—'}</td>
+      <td className="px-3 py-2.5">{called ? <Reviewer value={calledBy} /> : <span className="text-muted">—</span>}</td>
+      <td className="whitespace-nowrap px-4 py-2.5 text-muted">{called && calledAt ? formatDate(calledAt) : '—'}</td>
     </tr>
   );
 }
@@ -751,7 +776,10 @@ function ReviewDetailPanel({ source, datasetId, onChanged }: { source: string; d
             {busy === 'none' ? <Spinner /> : null}
             None of these: no primary paper
           </Button>
-          <Note>A confirmed paper is mapped, with its citations, by the next daily primary_paper_apply run.</Note>
+          <Note>
+            The next daily primary_paper_apply run maps a confirmed paper, with its citations. It also takes a paper off the site once it is
+            called not primary or unsure.
+          </Note>
         </div>
       </div>
     </section>
@@ -801,6 +829,11 @@ function CandidateCard({
           </Tag>
         ) : null}
         {c.work_type && c.work_type !== 'article' ? <Tag tone="warn">{c.work_type}</Tag> : null}
+        {c.removed_at ? (
+          <span className="text-xs text-muted" title="The daily primary_paper_apply run removed this paper from the dataset, with its citation links and reuse labels">
+            Taken off the site {formatDate(c.removed_at)}
+          </span>
+        ) : null}
       </div>
       <h3 className="m-0 mt-1.5 text-[15px] font-bold leading-snug text-ink">{c.title || c.doi}</h3>
       <p className="m-0 mt-0.5 text-[13px] text-ink-2">
