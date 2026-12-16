@@ -39,6 +39,10 @@
       nginx (landing/Dockerfile). Colours are the NeuroD3 frontend's tokens
       (frontend/src/index.css), copied, so the two sites read as one.
 
+      "How reuse is found" follows figure 1a of the reuse paper (draft of
+      2026-12-15) without its counts, so it stays true for any archive. If the
+      paper adds, drops or renames a step, change it here too.
+
       Two things to update by hand:
         - The figures in "What we found" come from the reuse paper draft of
           2026-11-08 (review still in progress). Update them when the paper changes.
@@ -203,36 +207,52 @@
       .section-head + .stats { margin-top: 18px; }
       .section-sub { margin: 0 0 24px; max-width: 720px; font-size: 15px; line-height: 1.55; color: rgb(var(--ink-2)); }
 
-      /* 1 · The reuse flow diagram. Left to right on wide screens, top to bottom on phones. */
-      .flow { display: flex; flex-direction: column; align-items: stretch; gap: 10px; }
-      @media (min-width: 900px) { .flow { flex-direction: row; align-items: center; gap: 0; } }
-      .node {
-        border: 1px solid rgb(var(--line)); border-radius: 6px; background: rgb(var(--surface));
-        padding: 12px 14px; font-size: 14px; line-height: 1.35;
+      /* 1 · The pipeline. One column on phones (DOM order); on wide screens the paper's
+         layout: indirect pathway across the top, direct pathway below it, both joining at
+         step 11, then back right to left to step 15. */
+      .pipeline { display: flex; flex-direction: column; align-items: stretch; gap: 3px; max-width: 520px; }
+      .pl-path { margin: 14px 0 4px; font-size: 13px; line-height: 1.4; color: rgb(var(--muted)); }
+      .pl-path:first-child { margin-top: 0; }
+      .pl-path b { margin-right: 6px; font-size: 14px; color: rgb(var(--ink)); }
+      .step {
+        position: relative; border: 1px solid rgb(var(--line)); border-radius: 6px; background: rgb(var(--surface));
+        padding: 9px 12px 9px 40px; font-size: 14px; line-height: 1.3;
       }
-      .node b { display: block; font-size: 15px; color: rgb(var(--ink)); }
-      .node small { display: block; margin-top: 3px; font-size: 12.5px; color: rgb(var(--muted)); }
-      .node.start { background: rgb(var(--accent)); border-color: transparent; color: rgb(var(--accent-fg)); }
-      .node.start b, .node.start small { color: rgb(var(--accent-fg)); }
-      .node.start small { opacity: 0.75; }
-      .node.read { background: rgb(var(--panel)); }
-      /* The two paths run side by side on phones (so Direct doesn't read as a step after
-         Indirect) and stacked, each left to right, on wide screens. */
-      .lanes { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; align-items: start; }
-      @media (min-width: 900px) { .lanes { display: flex; flex-direction: column; gap: 30px; padding-top: 18px; } }
-      .lane { position: relative; display: flex; flex-direction: column; gap: 6px; }
-      @media (min-width: 900px) { .lane { flex-direction: row; align-items: center; gap: 0; } }
-      .lane-tag { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: rgb(var(--muted)); }
-      @media (min-width: 900px) { .lane-tag { position: absolute; top: -18px; left: 2px; } }
-      .arrow { flex: none; display: flex; align-items: center; justify-content: center; color: rgb(var(--muted)); }
-      .arrow svg { width: 26px; height: 18px; transform: rotate(90deg); }
-      @media (min-width: 900px) { .arrow svg { transform: none; } .arrow { width: 34px; } }
-      .outcomes { display: flex; flex-direction: column; gap: 10px; }
-      .node.reuse { border-color: rgb(var(--reuse)); background: rgb(var(--reuse-tint)); }
-      .node.reuse b { color: rgb(var(--reuse-ink)); }
-      .node.mention { border-color: rgb(var(--mention)); background: rgb(var(--mention-tint)); }
-      .node.mention b { color: rgb(var(--mention-ink)); }
-      .flow-col { flex: 1 1 0; min-width: 0; }
+      .step b { display: block; font-size: 14.5px; color: rgb(var(--ink)); }
+      .step small { display: block; margin-top: 3px; font-size: 12.5px; line-height: 1.35; color: rgb(var(--muted)); }
+      .step .n {
+        position: absolute; left: 10px; top: 8px; display: flex; align-items: center; justify-content: center;
+        width: 21px; height: 21px; border-radius: 50%; font-size: 11px; font-weight: 700;
+        background: rgb(var(--accent)); color: rgb(var(--accent-fg));
+      }
+      .step.model { background: rgb(var(--panel)); }
+      .step.final { border-color: rgb(var(--reuse)); background: rgb(var(--reuse-tint)); }
+      .step.final b { color: rgb(var(--reuse-ink)); }
+      .step .tag { font-family: 'JetBrains Mono', ui-monospace, Menlo, Consolas, monospace; font-size: 12.5px; color: rgb(var(--reuse-ink)); }
+      .step .jump { font-style: italic; }
+      .ar { display: flex; align-items: center; justify-content: center; color: rgb(var(--muted)); }
+      .ar svg { width: 18px; height: 13px; transform: rotate(90deg); }
+      .wide-only { display: none; }
+      @media (min-width: 960px) {
+        .pipeline {
+          display: grid; max-width: none; gap: 14px 0; align-items: stretch;
+          grid-template-columns: repeat(6, minmax(0, 1fr) 24px) minmax(0, 1fr);
+        }
+        .pipeline > * { grid-column: var(--c); grid-row: var(--r); }
+        .pl-path { margin: 6px 0 -6px; align-self: end; }
+        .pl-path:first-child { margin: 0 0 -6px; }
+        .step { padding: 16px 10px 12px; font-size: 13px; text-align: center; }
+        .step b { font-size: 13.5px; }
+        .step small { font-size: 12px; }
+        .step .n { left: -8px; top: -9px; width: 22px; height: 22px; }
+        .step .tag { font-size: 12px; }
+        .step .jump, .narrow-only { display: none; }
+        .wide-only { display: flex; }
+        .ar svg { width: 20px; height: 14px; transform: none; }
+        .ar.left svg { transform: rotate(180deg); }
+        .ar.down svg { transform: rotate(90deg); }
+        .ar.down { justify-content: center; }
+      }
 
       /* 2 · Findings: stat tiles. */
       .stats { display: grid; grid-template-columns: 1fr; gap: 12px; }
@@ -338,36 +358,47 @@
             <span class="num">1</span>
             <h2>How reuse is found</h2>
           </div>
-          <p class="section-sub">Citations and downloads miss most reuse, so we follow two paths to every paper and read it.</p>
+          <p class="section-sub">Citations and downloads miss most reuse, so we find papers two ways, have a language model read each one, then check its calls by hand. The same steps run for any public data archive.</p>
 
-          <div class="flow" role="img" aria-label="A dataset reaches papers two ways: papers that name it directly, and papers that cite its primary paper. A language model reads each paper's full text, quotes the evidence, and labels it reuse or mention.">
-            <div class="node start flow-col" style="flex: 0.8 1 0">
-              <b>Dataset</b>
-              <small>DANDI, OpenNeuro, CRCNS, SPARC</small>
-            </div>
-            <div class="arrow"><svg><use href="#arrow" /></svg></div>
-            <div class="lanes flow-col" style="flex: 2.2 1 0">
-              <div class="lane">
-                <span class="lane-tag">Indirect</span>
-                <div class="node flow-col"><b>Primary paper</b><small>first described the data</small></div>
-                <div class="arrow"><svg><use href="#arrow" /></svg></div>
-                <div class="node flow-col"><b>Papers citing it</b><small>from OpenAlex</small></div>
-              </div>
-              <div class="lane">
-                <span class="lane-tag">Direct</span>
-                <div class="node flow-col"><b>Papers naming the dataset</b><small>DOI, URL or accession code</small></div>
-              </div>
-            </div>
-            <div class="arrow"><svg><use href="#arrow" /></svg></div>
-            <div class="node read flow-col">
-              <b>Full text read</b>
-              <small>by a language model, which quotes its evidence</small>
-            </div>
-            <div class="arrow"><svg><use href="#arrow" /></svg></div>
-            <div class="outcomes flow-col" style="flex: 0.9 1 0">
-              <div class="node reuse"><b>Reuse</b><small>analysed the data</small></div>
-              <div class="node mention"><b>Mention</b><small>cited it only</small></div>
-            </div>
+          <!-- The pipeline as drawn in the reuse paper (figure 1a), without its counts so it
+               holds for any archive. Wide screens: the paper's layout, a 13-column grid
+               (7 step columns, 6 arrow columns), each item placed with --c / --r. Narrow
+               screens: one column in DOM order. -->
+          <div class="pipeline">
+            <p class="pl-path" style="--c: 1 / -1; --r: 1"><b>Indirect pathway</b> papers that cite a dataset's primary paper</p>
+            <div class="step" style="--c: 1; --r: 2"><span class="n">1</span><b>Datasets with data</b><small>empty and test datasets dropped</small></div>
+            <div class="ar" style="--c: 2; --r: 2"><svg><use href="#arrow" /></svg></div>
+            <div class="step" style="--c: 3; --r: 2"><span class="n">2</span><b>Linked to a primary paper</b><small>the paper that first described the data</small></div>
+            <div class="ar" style="--c: 4; --r: 2"><svg><use href="#arrow" /></svg></div>
+            <div class="step" style="--c: 5; --r: 2"><span class="n">3</span><b>Papers citing a primary paper</b><small>from OpenAlex</small></div>
+            <div class="ar" style="--c: 6; --r: 2"><svg><use href="#arrow" /></svg></div>
+            <div class="step" style="--c: 7; --r: 2"><span class="n">4</span><b>Full text retrieved</b></div>
+            <div class="ar" style="--c: 8; --r: 2"><svg><use href="#arrow" /></svg></div>
+            <div class="step model" style="--c: 9; --r: 2"><span class="n">5</span><b>Classified by the model</b><small>reads the full text, quotes its evidence</small></div>
+            <div class="ar" style="--c: 10; --r: 2"><svg><use href="#arrow" /></svg></div>
+            <div class="step" style="--c: 11; --r: 2"><span class="n">6</span><b>Called <span class="tag">REUSE</span></b></div>
+            <div class="ar" style="--c: 12; --r: 2"><svg><use href="#arrow" /></svg></div>
+            <div class="step" style="--c: 13; --r: 2"><span class="n">7</span><b>Duplicates and non-papers removed</b><small class="jump">continues at step 11</small></div>
+            <div class="ar down wide-only" style="--c: 13; --r: 3"><svg><use href="#arrow" /></svg></div>
+
+            <p class="pl-path" style="--c: 7 / 12; --r: 3"><b>Direct pathway</b> full-text search for dataset identifiers</p>
+            <div class="step" style="--c: 7; --r: 4"><span class="n">8</span><b>Papers naming a dataset</b><small>DOI, URL or accession code</small></div>
+            <div class="ar" style="--c: 8; --r: 4"><svg><use href="#arrow" /></svg></div>
+            <div class="step" style="--c: 9; --r: 4"><span class="n">9</span><b>Called <span class="tag">REUSE</span></b></div>
+            <div class="ar" style="--c: 10; --r: 4"><svg><use href="#arrow" /></svg></div>
+            <div class="step" style="--c: 11; --r: 4"><span class="n">10</span><b>Duplicates and non-papers removed</b></div>
+            <div class="ar" style="--c: 12; --r: 4"><svg><use href="#arrow" /></svg></div>
+
+            <p class="pl-path narrow-only"><b>Both pathways</b></p>
+            <div class="step" style="--c: 13; --r: 4"><span class="n">11</span><b>Candidates, both pathways</b><small>a paper found both ways counts once</small></div>
+            <div class="ar down" style="--c: 13; --r: 5"><svg><use href="#arrow" /></svg></div>
+            <div class="step" style="--c: 13; --r: 6"><span class="n">12</span><b>Reuse in the field</b><small>off-topic papers dropped</small></div>
+            <div class="ar left" style="--c: 12; --r: 6"><svg><use href="#arrow" /></svg></div>
+            <div class="step" style="--c: 11; --r: 6"><span class="n">13</span><b>Reviewed by hand</b></div>
+            <div class="ar left" style="--c: 10; --r: 6"><svg><use href="#arrow" /></svg></div>
+            <div class="step" style="--c: 9; --r: 6"><span class="n">14</span><b>Rejected pairs removed</b></div>
+            <div class="ar left" style="--c: 8; --r: 6"><svg><use href="#arrow" /></svg></div>
+            <div class="step final" style="--c: 7; --r: 6"><span class="n">15</span><b>Corrected for precision</b><small>estimated from the hand review</small></div>
           </div>
         </div>
       </section>
