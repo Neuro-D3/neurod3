@@ -218,7 +218,7 @@ is shown or fetched until the API accepts the reviewer.
   the pick was found (the linkage). The statuses: AI pick (the model chose a
   paper, nobody has called it), AI picked none (it found papers and chose
   none), reviewer unsure, no papers found, confirmed, no primary paper and
-  search failed. "All needing review" adds up the first three. "Not primary
+  search failed. "Needs review" adds up the first three. "Not primary
   papers" lists instead every dataset with a paper someone called not
   primary, whatever the dataset's status: the paper, who called it and when,
   and whether it has been removed from the dataset page.

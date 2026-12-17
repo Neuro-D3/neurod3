@@ -119,7 +119,7 @@ const STATUS_TONE: Record<ReviewStatus, TagTone> = {
 
 /**
  * The status filter. Each entry is one status under the name its tag has
- * (STATUS_LABEL), except "All needing review", which adds up the three that
+ * (STATUS_LABEL), except "Needs review", which adds up the three that
  * wait for a person. An entry with `call` lists instead the datasets that
  * have a paper with that call, whatever their status.
  */
@@ -128,7 +128,7 @@ const FILTERS: Array<{ key: string; label: string; statuses: ReviewStatus[]; cal
   { key: 'none_chosen', label: 'AI picked none', statuses: ['none_chosen'] },
   { key: 'unsure', label: 'Reviewer unsure', statuses: ['unsure'] },
   // The three above together: what the Paper Mapping card counts as "needs review".
-  { key: 'waiting', label: 'All needing review', statuses: ['proposed', 'unsure', 'none_chosen'] },
+  { key: 'waiting', label: 'Needs review', statuses: ['proposed', 'unsure', 'none_chosen'] },
   { key: 'no_candidates', label: 'No papers found', statuses: ['no_candidates'] },
   { key: 'confirmed', label: 'Confirmed', statuses: ['confirmed'] },
   { key: 'rejected', label: 'No primary paper', statuses: ['rejected'] },
@@ -589,9 +589,9 @@ function ReviewRow({
         <span className="line-clamp-2 font-bold leading-snug text-ink">{item.dataset_title || 'Untitled dataset'}</span>
       </td>
       <td className="px-3 py-2.5">
-        <Tag tone={STATUS_TONE[item.status]}>{STATUS_LABEL[item.status]}</Tag>
+        <Tag tone={STATUS_TONE[item.status]} className="whitespace-nowrap">{STATUS_LABEL[item.status]}</Tag>
       </td>
-      <td className="max-w-[20rem] px-3 py-2.5">
+      <td className="min-w-[14rem] max-w-[20rem] px-3 py-2.5">
         {paper ? (
           <span className="line-clamp-2 leading-snug text-ink-2">
             {paper}
@@ -677,7 +677,7 @@ function ReviewDetailPanel({ source, datasetId, onChanged }: { source: string; d
           <span className="font-mono text-xs text-ink-3">
             {source} {datasetId}
           </span>
-          <Tag tone={STATUS_TONE[review.status]}>{STATUS_LABEL[review.status]}</Tag>
+          <Tag tone={STATUS_TONE[review.status]} className="whitespace-nowrap">{STATUS_LABEL[review.status]}</Tag>
           {review.reviewed_by ? (
             <span className="text-xs text-muted">
               {/* A later search can put a reviewed dataset back in the queue; its reviewer stays on record. */}
