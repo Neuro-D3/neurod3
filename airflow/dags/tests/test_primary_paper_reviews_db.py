@@ -190,6 +190,87 @@ def test_failed_search_does_not_touch_a_person_s_status(cur):
     assert "000001" in [r["dataset_id"] for r in R.select_datasets(cur, "DANDI", prompt_version=PV)]
 
 
+def test_a_failed_lookup_is_searched_again_and_a_real_negative_is_not(cur):
+    """B6: an outage used to be saved as no_candidates, which is never searched again."""
+    from utils import primary_paper_search as P
+
+    outage = P._lookup_error("Europe PMC search for DANDI 000001: HTTP 503 (status=503)", {}, fatal=False)
+    _save(cur, "000001", outage)
+    cur.execute("SELECT status, error_kind, error FROM primary_paper_reviews WHERE dataset_id = '000001'")
+    assert cur.fetchone() == ("error", "lookup_failed", "Europe PMC search for DANDI 000001: HTTP 503 (status=503)")
+    assert "000001" in [r["dataset_id"] for r in R.select_datasets(cur, "DANDI", prompt_version=PV)]
+
+    # Next week the services answer and find nothing: settled, and the error is cleared.
+    _save(cur, "000001", _result(status="no_candidates", choice=None, cands=[]))
+    cur.execute("SELECT status, error_kind, error FROM primary_paper_reviews WHERE dataset_id = '000001'")
+    assert cur.fetchone() == ("no_candidates", None, None)
+    assert "000001" not in [r["dataset_id"] for r in R.select_datasets(cur, "DANDI", prompt_version=PV)]
+
+
+def test_an_outage_on_a_reviewed_dataset_keeps_the_review_and_is_retried(cur):
+    """A dataset a person closed, changed in the archive, then hit by an outage: still closed, still due."""
+    _save(cur, "000001", _result())
+    cur.execute("UPDATE primary_paper_candidates SET review_call = 'not_primary', reviewed_by = 'nate', "
+                "reviewed_at = now() WHERE dataset_id = '000001'")
+    cur.execute("UPDATE primary_paper_reviews SET status = 'rejected', reviewed_by = 'nate', reviewed_at = now() "
+                "WHERE dataset_id = '000001'")
+    assert "000001" not in [r["dataset_id"] for r in R.select_datasets(cur, "DANDI", prompt_version=PV)]
+    cur.execute("UPDATE dandi_dataset SET updated_at = '2026-02-01' WHERE dataset_id = '000001'")
+    from utils import primary_paper_search as P
+    _save(cur, "000001", P._lookup_error("OpenAlex lookup of 10.1/a: Timeout (status=None)", {}, fatal=False),
+          updated="2026-02-01")
+    cur.execute("SELECT status, reviewed_by, error_kind FROM primary_paper_reviews WHERE dataset_id = '000001'")
+    assert cur.fetchone() == ("rejected", "nate", "lookup_failed")
+    cur.execute("SELECT count(*) FROM primary_paper_candidates WHERE dataset_id = '000001' AND review_call = 'not_primary'")
+    assert cur.fetchone()[0] == 2
+    # The failed search did not record the archive's new date, so the dataset is still due.
+    assert "000001" in [r["dataset_id"] for r in R.select_datasets(cur, "DANDI", prompt_version=PV)]
+
+
+def test_search_batch_saves_every_result_then_fails_on_a_fatal_error(cur, monkeypatch):
+    """The DAG's own task: a spent quota is saved as error and fails the batch; the other datasets are saved too."""
+    import contextlib
+
+    from airflow.exceptions import AirflowFailException
+
+    import primary_paper_search as dag_file  # dags/primary_paper_search.py
+    from utils import primary_paper_search as P
+
+    dbname = cur.connection.info.dbname
+
+    @contextlib.contextmanager
+    def throwaway():
+        conn = _connect(dbname)
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    def fake_propose(session, ctx, **kw):
+        if ctx["dataset_id"] == "000001":
+            return P._lookup_error("api.openalex.org returned HTTP 429 with Retry-After=40000s", {}, fatal=True)
+        return P._result("no_candidates", [], cost_usd=0.001)
+
+    monkeypatch.setattr(dag_file, "get_db_connection", throwaway)
+    monkeypatch.setattr(dag_file, "propose_for_dataset", fake_propose)
+    batch = [{"source": "DANDI", "dataset_id": "000001"}, {"source": "DANDI", "dataset_id": "000003"}]
+    params = {"model": "m/x", "reasoning_effort": "none", "workers": 1}
+    with pytest.raises(AirflowFailException, match="Fatal API error in batch 0"):
+        dag_file.search_batch(batch=batch, batch_index=0, params=params, run_id="r1")
+    cur.execute("SELECT dataset_id, status, error_kind FROM primary_paper_reviews ORDER BY 1")
+    assert cur.fetchall() == [("000001", "error", "quota_exhausted"), ("000003", "no_candidates", None)]
+    # The failed one is due again; the one that got an answer is settled.
+    due = [r["dataset_id"] for r in R.select_datasets(cur, "DANDI", prompt_version=PV)]
+    assert "000001" in due and "000003" not in due
+
+    # A batch with only non-fatal errors finishes, so the rest of the run goes on.
+    monkeypatch.setattr(dag_file, "propose_for_dataset",
+                        lambda session, ctx, **kw: P._lookup_error("Europe PMC search: Timeout", {}, fatal=False))
+    summary = dag_file.search_batch(batch=[{"source": "DANDI", "dataset_id": "000001"}], batch_index=1,
+                                    params=params, run_id="r2")
+    assert summary["by_status"] == {"error": 1}
+
+
 def test_record_run(cur):
     R.record_run(cur, {"run_id": "r1", "started_at": None, "archives": ["DANDI"], "model": "m/x",
                        "prompt_version": PV, "datasets": 3, "by_status": {"proposed": 3}, "cost_usd": 0.01,

@@ -157,7 +157,11 @@ For each real dataset whose metadata names no paper (`dataset_status =
      resolves to the title the model gave; otherwise that title is searched,
      and dropped if not found.
 2. Each candidate is looked up in OpenAlex (title, authors, year, venue,
-   abstract); corrections, errata and peer-review items are dropped.
+   abstract); corrections, errata, retraction notices and peer-review items
+   are dropped. They are recognised by OpenAlex's type or by a notice's own
+   wording at the start of the title ("Author Correction:", "Correction to:",
+   "Erratum", "Decision letter:"). A first word alone is never enough: real
+   papers start with "Correction of motion artifacts" or "Decision-making".
 3. The model (`openai/gpt-5.6-luna`, reasoning `medium`) sees the dataset and
    the candidates and returns a verdict per candidate (primary / related /
    unrelated), its choice (or none), a 1-10 confidence and a reason.
@@ -170,6 +174,19 @@ resolver's `EXCLUDED_PRIMARY_PAPERS` are loaded as calls on the first run.
 
 A dataset is searched again only if it changed in the archive, the last search
 failed, or `PROMPT_VERSION` was bumped; never once confirmed.
+
+"No papers found" (`no_candidates`) means every search answered and found
+nothing. When Europe PMC or OpenAlex does not answer (timeouts, 429s or 5xx
+until the retries run out, a dropped connection, an HTML error page, a
+rejected key), or the model does not answer the from-memory question, the
+dataset is saved as `error` ("Search failed", with the reason; `error_kind`
+`lookup_failed` for the two services) and searched again on the next run, and
+the model is not asked to choose from an incomplete list. A spent OpenAlex
+quota (`quota_exhausted`) also fails the batch, because the next dataset
+would hit it too. A 404 for one DOI, or a request the service refuses for
+good (400, 410, 414, 422), is an answer: that paper is skipped and the search
+goes on. Nothing gives up on a dataset whose search fails every week; it
+stays under "Search failed" until someone looks at the reason.
 
 A later search never undoes a person's review. The dataset's status follows the
 calls on its papers: confirmed with a primary call, unsure with an unsure call,

@@ -51,7 +51,14 @@ from utils.classify_fulltext_reuse import (
     provider_for,
     uses_openrouter,
 )
-from utils.find_reuse_core import Telemetry, http_get_json, is_paper, normalize_doi
+from utils.find_reuse_core import (
+    ApiQuotaExhausted,
+    HttpFetchFailed,
+    Telemetry,
+    http_get_json,
+    is_paper,
+    normalize_doi,
+)
 from utils.titles import clean_title
 
 logger = logging.getLogger(__name__)
@@ -112,12 +119,75 @@ MAX_DESCRIPTION_CHARS = 2000
 MAX_ABSTRACT_CHARS = 1200
 MAX_CONTRIBUTORS = 15
 
-# Not papers, or not the paper itself.
+# Titles of notices about a paper, not of the paper itself. Each alternative is
+# a notice's own wording: a real paper can start with "Correction of motion
+# artifacts ...", "Decision-making in ...", "Retraction of neurites ..." or
+# "Review of ...", so a bare first word is never enough. OpenAlex's type
+# (NOT_A_PAPER_TYPES) catches the notices these miss.
 _NOT_A_PRIMARY_TITLE = re.compile(
-    r"^(publisher correction|author correction|correction|erratum|corrigendum|retraction|"
-    r"decision letter|author response|review of|reviewer|recommendation|decision)\b",
+    r"^\s*(?:"
+    r"(?:publisher|author)\s+correction\b"          # "Author Correction: <title>"
+    r"|correction(?:\s+to)?\s*:"                    # "Correction: <title>", "Correction to: <title>"
+    r"|correction\s+to\s+[\"“'‘]"                    # ACS: Correction to “<title>”
+    r"|correction\s+for\s+\S+(?:\s+\S+)?\s+et\s+al\b"   # PNAS: "Correction for Smith et al., <title>"
+    r"|(?:erratum|corrigendum)\b"                   # "Erratum: <title>", "Corrigendum to <title>"
+    r"|retraction\s*:"                               # "Retraction: <title>"
+    r"|retraction\s+(?:note|notice)\b"              # "Retraction Note: <title>", "Retraction notice to <title>"
+    r"|decision\s+letter\b"                         # eLife's "Decision letter: <title>"
+    r"|author\s+response\b"                         # eLife's "Author response: <title>"
+    r"|review\s+of\s*:"                             # "Review of: <title>" (a posted peer review)
+    r"|reviewer\s*#?\s*\d"                          # "Reviewer #2 (Public Review): ..."
+    r"|referee\s+report\b"
+    r"|faculty\s+opinions\s+recommendation\b"
+    r")",
     re.I,
 )
+
+# OpenAlex work types that are a notice or a review of a paper.
+NOT_A_PAPER_TYPES = frozenset({"peer-review", "erratum", "retraction"})
+
+
+def is_notice(title: Optional[str], work_type: Optional[str] = None) -> bool:
+    """True for a correction, erratum, retraction notice or peer-review document: never a primary paper."""
+    return bool(_NOT_A_PRIMARY_TITLE.match(title or "")) or (work_type or "") in NOT_A_PAPER_TYPES
+
+
+class LookupFailed(RuntimeError):
+    """
+    A search or a paper lookup got no answer (timeouts, 429s or 5xx until the
+    retries ran out), so what it would have returned is unknown. The dataset
+    is saved as ``error`` and searched again on the next run; saving it as "no
+    candidates" would write it off on one bad day at Europe PMC or OpenAlex.
+    """
+
+
+# Statuses that are an answer about this one request: the service read it and
+# will say the same next week (a query it cannot parse, a DOI it does not
+# have, a URL too long). Anything else is no answer.
+REFUSED_FOR_GOOD_STATUSES = frozenset({400, 404, 410, 414, 422})
+
+
+def _get_json(session: requests.Session, url: str, *, telemetry: Telemetry, what: str, **kwargs) -> Optional[Dict[str, Any]]:
+    """
+    ``http_get_json`` for the searches here. None means the service answered
+    and has nothing (a 404), or refused this one request for good
+    (``REFUSED_FOR_GOOD_STATUSES``): asking again would not change it, so the
+    search goes on without it.
+
+    Everything else raises ``LookupFailed``, whether or not ``http_get_json``
+    retried it: timeouts and 429/5xx until the retries ran out, a connection
+    dropped in the middle of the body, a 200 that is an HTML error page, a
+    401 or 403 (a rejected key would otherwise write off every dataset), an
+    unusual 5xx. A spent quota raises ``ApiQuotaExhausted`` from
+    ``http_get_json`` itself.
+    """
+    try:
+        return http_get_json(session, url, telemetry=telemetry, raise_on_failure=True, **kwargs)
+    except HttpFetchFailed as exc:
+        if exc.status in REFUSED_FOR_GOOD_STATUSES:
+            logger.warning("%s was refused and is skipped: %s (status=%s)", what, exc.reason, exc.status)
+            return None
+        raise LookupFailed(f"{what}: {exc.reason} (status={exc.status})") from exc
 
 
 # --------------------------------------------------------------------------- #
@@ -240,9 +310,9 @@ def find_id_mentions(
         url = (f"{EUROPE_PMC_SEARCH}?query={quote(query)}&format=json&pageSize={limit}"
                f"&sort={quote('P_PDATE_D asc')}&resultType=lite")
         # Europe PMC answers slowly (15-25 s a search is common) and sometimes
-        # drops the connection; a few patient attempts, then move on.
-        data = http_get_json(session, url, timeout=EUROPE_PMC_TIMEOUT, max_retries=EUROPE_PMC_RETRIES,
-                             telemetry=telemetry)
+        # drops the connection; a few patient attempts, then LookupFailed.
+        data = _get_json(session, url, timeout=EUROPE_PMC_TIMEOUT, max_retries=EUROPE_PMC_RETRIES,
+                         telemetry=telemetry, what=f"Europe PMC search for {source} {dataset_id}")
         results = ((data or {}).get("resultList") or {}).get("result") or []
         for r in results:
             doi = normalize_doi(r.get("doi") or "")
@@ -285,12 +355,13 @@ def find_author_title_matches(
                f"&select=doi,title,publication_year,type")
         if filters:
             url += "&filter=" + quote(",".join(filters), safe=":,-")
-        data = http_get_json(session, url, timeout=30, telemetry=telemetry)
+        data = _get_json(session, url, timeout=30, telemetry=telemetry,
+                         what=f"OpenAlex author and title search ({last or 'no author'})")
         for r in (data or {}).get("results") or []:
             doi = normalize_doi(r.get("doi") or "")
             if not doi or not is_paper(doi) or doi.lower() in found:
                 continue
-            if _NOT_A_PRIMARY_TITLE.match(r.get("title") or ""):
+            if is_notice(r.get("title"), r.get("type")):
                 continue
             found[doi.lower()] = _candidate(
                 doi, FOUND_BY_AUTHOR_TITLE,
@@ -317,10 +388,13 @@ def abstract_from_inverted_index(index: Optional[Dict[str, List[int]]]) -> Optio
 
 
 def fetch_work(session: requests.Session, doi: str, *, telemetry: Telemetry) -> Optional[Dict[str, Any]]:
-    """Title, authors, year, venue, type and abstract of a DOI from OpenAlex, or None."""
+    """
+    Title, authors, year, venue, type and abstract of a DOI from OpenAlex.
+    None when OpenAlex does not know the DOI; LookupFailed when it did not answer.
+    """
     url = (f"{OPENALEX_WORKS}/doi:{quote(doi, safe='/')}"
            "?select=doi,title,publication_year,type,authorships,primary_location,abstract_inverted_index")
-    data = http_get_json(session, url, timeout=30, telemetry=telemetry)
+    data = _get_json(session, url, timeout=30, telemetry=telemetry, what=f"OpenAlex lookup of {doi}")
     if not data or not data.get("title"):
         return None
     location = data.get("primary_location") or {}
@@ -341,7 +415,7 @@ def search_work_by_title(session: requests.Session, title: str, *, telemetry: Te
     if not title or len(title) < 10:
         return None
     url = f"{OPENALEX_WORKS}?search={quote(title[:200])}&per_page=3&select=doi,title"
-    data = http_get_json(session, url, timeout=30, telemetry=telemetry)
+    data = _get_json(session, url, timeout=30, telemetry=telemetry, what="OpenAlex title search")
     for r in (data or {}).get("results") or []:
         doi = normalize_doi(r.get("doi") or "")
         if doi and is_paper(doi) and title_overlap(title, r.get("title")) >= TITLE_MATCH_THRESHOLD:
@@ -592,7 +666,12 @@ def llm_memory_candidate(
     Ask for the paper from memory and keep it only when it checks out.
 
     Returns (candidates, record). ``record`` keeps what the model said and what
-    the check found, for the review and the run summary.
+    the check found, for the review and the run summary. When OpenAlex did not
+    answer the check, the outcome is ``lookup_failed`` with the reason in
+    ``lookup_error``: the pick is dropped, and the answer and its usage stay in
+    the record so the run's cost still counts the call. When the model call
+    itself failed the outcome is ``error``. Neither means "the model knows no
+    paper"; ``propose_for_dataset`` turns both into an ``error`` result.
     """
     result = call_llm_json(build_memory_prompt(ctx), model=model, reasoning_effort=reasoning_effort,
                            max_tokens=MEMORY_MAX_TOKENS)
@@ -608,14 +687,20 @@ def llm_memory_candidate(
     doi = normalize_doi(str(data.get("doi") or ""))
     evidence = {"claimed_doi": data.get("doi"), "claimed_title": claimed_title or None,
                 "model_confidence": data.get("confidence")}
-    if doi:
-        work = fetch_work(session, doi, telemetry=telemetry)
-        if work and (not claimed_title or title_overlap(claimed_title, work["title"]) >= TITLE_MATCH_THRESHOLD):
-            record["outcome"] = "doi_checked"
-            return [_candidate(doi, FOUND_BY_LLM_MEMORY, {**evidence, "check": "doi resolves to the title given"},
-                               **work)], record
-        evidence["doi_resolves_to"] = work["title"] if work else None
-    hit = search_work_by_title(session, claimed_title, telemetry=telemetry) if claimed_title else None
+    try:
+        if doi:
+            work = fetch_work(session, doi, telemetry=telemetry)
+            if work and (not claimed_title or title_overlap(claimed_title, work["title"]) >= TITLE_MATCH_THRESHOLD):
+                record["outcome"] = "doi_checked"
+                return [_candidate(doi, FOUND_BY_LLM_MEMORY, {**evidence, "check": "doi resolves to the title given"},
+                                   **work)], record
+            evidence["doi_resolves_to"] = work["title"] if work else None
+        hit = search_work_by_title(session, claimed_title, telemetry=telemetry) if claimed_title else None
+    except (LookupFailed, ApiQuotaExhausted) as exc:
+        record["outcome"] = "lookup_failed"
+        record["lookup_error"] = str(exc)
+        record["lookup_fatal"] = isinstance(exc, ApiQuotaExhausted)
+        return [], record
     if hit:
         record["outcome"] = "title_recovered"
         return [_candidate(hit["doi"], FOUND_BY_LLM_MEMORY,
@@ -646,32 +731,53 @@ def propose_for_dataset(
     usage, memory, warnings, error, error_kind, fatal}. status is
     ``proposed`` (the model chose a paper), ``none_chosen`` (candidates, none
     primary), ``no_candidates`` or ``error``.
+
+    ``no_candidates`` means every search answered and found nothing. A search
+    or lookup that got no answer makes the result ``error`` (error_kind
+    ``lookup_failed``, or ``quota_exhausted``, which is fatal: the next
+    dataset would hit it too), and so does a from-memory question the model
+    did not answer. The dataset is then searched again on the next run instead
+    of being written off, and the choice is not asked for: a pick from an
+    incomplete list of candidates could miss the real paper. A dataset whose
+    search fails every week stays ``error`` ("Search failed" in the review
+    tab, with the reason); nothing gives up on it.
     """
     excluded = {d.lower() for d in exclude_dois}
-    groups = [
-        find_id_mentions(session, ctx["source"], ctx["dataset_id"], telemetry=telemetry),
-        find_author_title_matches(session, ctx.get("title") or "", ctx.get("authors") or [], ctx.get("created"),
-                                  telemetry=telemetry),
-    ]
     memory: Dict[str, Any] = {}
-    if use_memory:
-        mem_cands, memory = llm_memory_candidate(session, ctx, telemetry=telemetry, model=model,
-                                                 reasoning_effort=reasoning_effort)
-        if memory.get("fatal"):
-            return _result("error", [], memory=memory, error=memory.get("error"),
-                           error_kind=memory.get("error_kind"), fatal=True)
-        groups.append(mem_cands)
-    candidates = [c for c in merge_candidates(groups) if c["doi"].lower() not in excluded]
+    try:
+        groups = [
+            find_id_mentions(session, ctx["source"], ctx["dataset_id"], telemetry=telemetry),
+            find_author_title_matches(session, ctx.get("title") or "", ctx.get("authors") or [], ctx.get("created"),
+                                      telemetry=telemetry),
+        ]
+        if use_memory:
+            mem_cands, memory = llm_memory_candidate(session, ctx, telemetry=telemetry, model=model,
+                                                     reasoning_effort=reasoning_effort)
+            if memory.get("fatal"):
+                return _result("error", [], memory=memory, error=memory.get("error"),
+                               error_kind=memory.get("error_kind"), fatal=True)
+            if memory.get("outcome") == "lookup_failed":
+                return _lookup_error(memory.get("lookup_error"), memory, fatal=bool(memory.get("lookup_fatal")))
+            if memory.get("outcome") == "error":
+                # The model did not answer (a timeout, a cut-off or unreadable
+                # reply): one of the three searches is missing.
+                return _result("error", [], memory=memory, cost_usd=usage_cost(memory.get("usage")),
+                               error=f"The from-memory question failed: {memory.get('error')}",
+                               error_kind=memory.get("error_kind") or "memory_failed")
+            groups.append(mem_cands)
+        candidates = [c for c in merge_candidates(groups) if c["doi"].lower() not in excluded]
 
-    # Look every candidate up; drop DOIs OpenAlex does not know and non-papers.
-    enriched = []
-    for cand in candidates[:MAX_CANDIDATES]:
-        work = fetch_work(session, cand["doi"], telemetry=telemetry)
-        if not work:
-            continue
-        if _NOT_A_PRIMARY_TITLE.match(work.get("title") or "") or work.get("type") in ("peer-review", "erratum", "retraction"):
-            continue
-        enriched.append({**cand, **{k: v for k, v in work.items() if v not in (None, "", [])}})
+        # Look every candidate up; drop DOIs OpenAlex does not know and notices.
+        enriched = []
+        for cand in candidates[:MAX_CANDIDATES]:
+            work = fetch_work(session, cand["doi"], telemetry=telemetry)
+            if not work:
+                continue
+            if is_notice(work.get("title"), work.get("type")):
+                continue
+            enriched.append({**cand, **{k: v for k, v in work.items() if v not in (None, "", [])}})
+    except (LookupFailed, ApiQuotaExhausted) as exc:
+        return _lookup_error(str(exc), memory, fatal=isinstance(exc, ApiQuotaExhausted))
     memory_cost = usage_cost(memory.get("usage"))
     if not enriched:
         return _result("no_candidates", [], memory=memory, cost_usd=memory_cost)
@@ -692,6 +798,13 @@ def propose_for_dataset(
     return _result("proposed" if choice_doi else "none_chosen", enriched, choice_doi=choice_doi,
                    confidence=parsed["confidence"], reasoning=parsed["reasoning"], memory=memory,
                    cost_usd=cost, usage=result["usage"], warnings=parsed["warnings"])
+
+
+def _lookup_error(message: Optional[str], memory: Dict[str, Any], *, fatal: bool) -> Dict[str, Any]:
+    """The result for a dataset whose search could not be finished; the memory question's cost is kept."""
+    return _result("error", [], memory=memory, cost_usd=usage_cost(memory.get("usage")),
+                   error=message or "a lookup failed",
+                   error_kind="quota_exhausted" if fatal else "lookup_failed", fatal=fatal)
 
 
 def _result(status: str, candidates: List[Dict[str, Any]], **extra) -> Dict[str, Any]:
