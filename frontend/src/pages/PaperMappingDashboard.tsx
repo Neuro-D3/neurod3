@@ -1033,7 +1033,7 @@ function DatasetFunnelRows({ entry }: { entry: PaperMappingSourceSummary }) {
               <span className="mb-1.5 block font-medium text-ink">Where the AI search stands</span>
               <HoverRows
                 rows={[
-                  ['AI found a paper, waiting for admin review', formatNumber(review.waiting)],
+                  ['AI found papers, needs review', formatNumber(review.waiting)],
                   ...(review.confirmed_not_mapped > 0
                     ? ([['Confirmed by admin, mapped on the next run', formatNumber(review.confirmed_not_mapped)]] as Array<[string, string]>)
                     : []),

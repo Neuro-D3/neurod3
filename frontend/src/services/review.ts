@@ -127,7 +127,7 @@ export interface ReviewListItem {
   /**
    * Set only when the list is filtered by a call: the latest paper with that
    * call, who made it and when, how many of the dataset's papers have it, and
-   * how many of those have been taken off the site.
+   * how many of those have been removed from the dataset page.
    */
   called_doi?: string | null;
   called_title?: string | null;

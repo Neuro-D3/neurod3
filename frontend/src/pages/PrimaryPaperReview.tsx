@@ -98,11 +98,11 @@ const PAGE_SIZE = 50;
 const RETURN_TO = '/paper-mapping?tab=review';
 
 const STATUS_LABEL: Record<ReviewStatus, string> = {
-  proposed: 'Proposed',
-  none_chosen: 'No pick',
-  no_candidates: 'No candidates',
+  proposed: 'AI pick',
+  none_chosen: 'AI picked none',
+  no_candidates: 'No papers found',
   error: 'Search failed',
-  unsure: 'Unsure',
+  unsure: 'Reviewer unsure',
   confirmed: 'Confirmed',
   rejected: 'No primary paper',
 };
@@ -118,21 +118,23 @@ const STATUS_TONE: Record<ReviewStatus, TagTone> = {
 };
 
 /**
- * The status filter: each group is a set of statuses. A group with `call`
- * lists instead the datasets that have a paper with that call, whatever
- * their status.
+ * The status filter. Each entry is one status under the name its tag has
+ * (STATUS_LABEL), except "All needing review", which adds up the three that
+ * wait for a person. An entry with `call` lists instead the datasets that
+ * have a paper with that call, whatever their status.
  */
 const FILTERS: Array<{ key: string; label: string; statuses: ReviewStatus[]; call?: ReviewCall }> = [
-  { key: 'to_review', label: 'To review', statuses: ['proposed'] },
-  // What the Paper Mapping card calls "waiting for admin review".
-  { key: 'waiting', label: 'Waiting for review', statuses: ['proposed', 'unsure', 'none_chosen'] },
-  { key: 'no_pick', label: 'No pick', statuses: ['none_chosen', 'no_candidates'] },
-  { key: 'unsure', label: 'Unsure', statuses: ['unsure'] },
+  { key: 'to_review', label: 'AI pick', statuses: ['proposed'] },
+  { key: 'none_chosen', label: 'AI picked none', statuses: ['none_chosen'] },
+  { key: 'unsure', label: 'Reviewer unsure', statuses: ['unsure'] },
+  // The three above together: what the Paper Mapping card counts as "needs review".
+  { key: 'waiting', label: 'All needing review', statuses: ['proposed', 'unsure', 'none_chosen'] },
+  { key: 'no_candidates', label: 'No papers found', statuses: ['no_candidates'] },
   { key: 'confirmed', label: 'Confirmed', statuses: ['confirmed'] },
   { key: 'rejected', label: 'No primary paper', statuses: ['rejected'] },
   // Every paper someone called not primary, with who called it, including
   // on datasets that have another paper confirmed.
-  { key: 'not_primary', label: 'Papers called not primary', statuses: [], call: 'not_primary' },
+  { key: 'not_primary', label: 'Not primary papers', statuses: [], call: 'not_primary' },
   { key: 'error', label: 'Search failed', statuses: ['error'] },
   { key: 'all', label: 'All', statuses: [] },
 ];
@@ -597,11 +599,11 @@ function ReviewRow({
             {morePapers > 0 ? <span className="text-muted"> and {plural(morePapers, 'more paper', 'more papers')}</span> : null}
           </span>
         ) : (
-          <span className="text-muted">{plural(item.candidates, 'candidate', 'candidates')}, no pick</span>
+          <span className="text-muted">{plural(item.candidates, 'candidate', 'candidates')}, none picked</span>
         )}
         {byCall && item.called_removed ? (
           <span className="mt-0.5 block text-[11.5px] text-muted">
-            {item.called_removed === 1 && morePapers === 0 ? 'Taken off the site' : `${item.called_removed} taken off the site`}
+            {item.called_removed === 1 && morePapers === 0 ? 'Removed from the dataset page' : `${item.called_removed} removed from the dataset page`}
           </span>
         ) : null}
         {item.choice_found_by?.length && item.status === 'proposed' && !byCall ? (
@@ -777,8 +779,8 @@ function ReviewDetailPanel({ source, datasetId, onChanged }: { source: string; d
             None of these: no primary paper
           </Button>
           <Note>
-            The next daily primary_paper_apply run maps a confirmed paper, with its citations. It also takes a paper off the site once it is
-            called not primary or unsure.
+            The next daily primary_paper_apply run maps a confirmed paper, with its citations. It also removes a paper from the dataset page once
+            it is called not primary or unsure.
           </Note>
         </div>
       </div>
@@ -831,7 +833,7 @@ function CandidateCard({
         {c.work_type && c.work_type !== 'article' ? <Tag tone="warn">{c.work_type}</Tag> : null}
         {c.removed_at ? (
           <span className="text-xs text-muted" title="The daily primary_paper_apply run removed this paper from the dataset, with its citation links and reuse labels">
-            Taken off the site {formatDate(c.removed_at)}
+            Removed from the dataset page {formatDate(c.removed_at)}
           </span>
         ) : null}
       </div>

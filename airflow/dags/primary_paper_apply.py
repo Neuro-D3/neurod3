@@ -112,7 +112,7 @@ def select(**context) -> List[str]:
         logger.info("%s %s: confirmed %s by %s", SOURCE, row["dataset_id"], ", ".join(row["dois"]),
                     ", ".join(row["reviewers"]) or "?")
     for p in removals:
-        logger.info("%s %s: %s is mapped but %s; it will be taken off the site", SOURCE, p["dataset_id"], p["doi"],
+        logger.info("%s %s: %s is mapped but %s; it will be removed from the dataset page", SOURCE, p["dataset_id"], p["doi"],
                     _call_text(p))
     logger.info("%s: %d datasets with newly confirmed primary papers, %d papers to take off the site",
                 SOURCE, len(todo), len(removals))

@@ -214,12 +214,14 @@ The review tab is a sub-tab of the Paper Mapping dashboard
 (`/paper-mapping?tab=review`). All of it sits behind GitHub sign-in: nothing
 is shown or fetched until the API accepts the reviewer.
 
-- **List:** datasets by status (to review, no pick, unsure, confirmed, no
-  primary paper, search failed), with the model's pick, its confidence and how
-  the pick was found (the linkage). "Papers called not primary" lists instead
-  every dataset with a paper someone called not primary, whatever the
-  dataset's status: the paper, who called it and when, and whether it has
-  been taken off the site.
+- **List:** datasets by status, with the model's pick, its confidence and how
+  the pick was found (the linkage). The statuses: AI pick (the model chose a
+  paper, nobody has called it), AI picked none (it found papers and chose
+  none), reviewer unsure, no papers found, confirmed, no primary paper and
+  search failed. "All needing review" adds up the first three. "Not primary
+  papers" lists instead every dataset with a paper someone called not
+  primary, whatever the dataset's status: the paper, who called it and when,
+  and whether it has been removed from the dataset page.
 - **Detail:** the dataset (people, date, description, DANDI link), the model's
   reasoning, and every candidate with its title, authors, venue, DOI link,
   linkage and the evidence behind it, the model's verdict and note, and the
@@ -294,7 +296,7 @@ no longer confirm, before it maps (`remove_unconfirmed`;
 - **The record:** one row per removal in `primary_paper_removals`: the paper,
   the call, who made it and when, when it was removed and by which run, and
   how many citation links and labels went with it. The review tab shows
-  "Taken off the site" on the paper.
+  "Removed from the dataset page" on the paper.
 - **The dataset:** left with no paper, it goes back to unmapped (`papers`
   NULL) and the mapping run that follows settles it as having none. Confirming
   the paper again maps it again, and its citations are fetched and classified
