@@ -4,9 +4,10 @@ import { LABEL_FILL, confidenceShort, modalityLabel, primaryQuote, reuseTypeLabe
 import { histogram, labSplit, paperLab, rangeLabel, roleShares, yearOf } from '../utils/datasetCard';
 import { PAPER_LABELS, PAPER_LABEL_HELP, PAPER_LABEL_TEXT, countByLabel } from '../utils/datasetPapers';
 import type { DatasetPaperItem, PaperLabel, ToolPaperItem } from '../utils/datasetPapers';
+import { provenanceNote } from '../utils/paperProvenance';
 import { doiUrl } from '../utils/doi';
 import { formatMonthYear, plural } from '../utils/reuseMetrics';
-import { AiFoundMark, AiFoundTag, Button, Card, CardTitle, Chip, Tag, cx } from './ui';
+import { AiFoundMark, Button, Card, CardTitle, Chip, PaperOriginTag, Tag, cx } from './ui';
 import type { TagTone } from './ui';
 
 const COUNTRY_NAMES: Record<string, string> = {
@@ -99,7 +100,7 @@ function PaperRow({ paper, lab }: { paper: DatasetPaperItem; lab?: boolean }) {
           <Tag tone={LABEL_TONE[paper.label]} title={PAPER_LABEL_HELP[paper.label]}>
             {PAPER_LABEL_TEXT[paper.label]}
           </Tag>
-          {paper.provenance?.aiFound && <AiFoundTag title={paper.provenance.text} />}
+          {paper.label === 'PRIMARY' && paper.provenance && <PaperOriginTag origin={paper.provenance} />}
           {paper.isPreprint && (
             <Tag tone="neutral" title="Not published in a journal yet, as far as we know">
               Preprint
@@ -128,7 +129,7 @@ function PaperRow({ paper, lab }: { paper: DatasetPaperItem; lab?: boolean }) {
           href={doiUrl(paper.doi)}
           target="_blank"
           rel="noopener noreferrer"
-          title={paper.label === 'PRIMARY' && paper.provenance && !paper.provenance.aiFound ? paper.provenance.text : undefined}
+          title={paper.label === 'PRIMARY' && paper.provenance && !paper.provenance.chip ? paper.provenance.text : undefined}
           className="line-clamp-2 block text-[14px] font-bold leading-snug"
         >
           {paper.title || paper.doi}
@@ -312,8 +313,9 @@ export function DatasetPaperList({
   number?: number;
 }) {
   const counts = countByLabel(items);
-  const primaryCount = items.filter((p) => p.label === 'PRIMARY').length;
-  const aiFoundCount = items.filter((p) => p.label === 'PRIMARY' && p.provenance?.aiFound).length;
+  // What the origin tags on the primary papers mean; null when all come from the archive's records.
+  const primaryOrigins = items.flatMap((p) => (p.label === 'PRIMARY' && p.provenance ? [p.provenance] : []));
+  const originNote = provenanceNote(primaryOrigins);
   const [filter, setFilter] = useState<PaperLabel | 'ALL'>('ALL');
   // Collapsed by default: tool papers are not the dataset's papers.
   const [showTools, setShowTools] = useState(false);
@@ -377,16 +379,10 @@ export function DatasetPaperList({
         </>
       )}
 
-      {aiFoundCount > 0 && (
+      {originNote && (
         <p className="m-0 flex items-start gap-1.5 text-xs text-muted">
-          <AiFoundMark title="AI-found, confirmed by admin" className="mt-[1px]" />
-          <span>
-            {aiFoundCount === primaryCount
-              ? `No original primary paper was found for this dataset in the archive's records. The ${
-                  aiFoundCount === 1 ? 'paper' : 'papers'
-                } marked AI-found ${aiFoundCount === 1 ? 'was' : 'were'} proposed by an AI and confirmed by admin; hover the tag for who and when.`
-              : "Papers marked AI-found were proposed by an AI and confirmed by admin; hover the tag for who and when. The other primary papers come from the archive's records."}
-          </span>
+          {primaryOrigins.some((p) => p.aiFound) && <AiFoundMark title="AI-found, confirmed by admin" className="mt-[1px]" />}
+          <span>{originNote}</span>
         </p>
       )}
 

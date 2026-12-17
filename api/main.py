@@ -148,18 +148,36 @@ _TITLE_MARKUP_TAG = re.compile(
 _PAPER_TITLE_KEYS: Tuple[str, ...] = ("paper_title", "primary_paper_title", "citing_paper_title", "title")
 
 
-# doi_source values of primary papers an AI proposed and a person confirmed:
-# find_reuse's review (Ben's team) and our review tab. Everything else comes
-# from the archive's own metadata or a title search.
-REVIEWED_PRIMARY_SOURCES = {"find_reuse_review", "primary_paper_review"}
+# doi_source values of primary papers that reached the site through a review,
+# not the archive's own records: find_reuse's review file (Ben's team) and our
+# review tab. Everything else comes from the archive's metadata or a title
+# search.
+IMPORTED_REVIEW_SOURCE = "find_reuse_review"
+REVIEW_TAB_SOURCE = "primary_paper_review"
+REVIEWED_PRIMARY_SOURCES = {IMPORTED_REVIEW_SOURCE, REVIEW_TAB_SOURCE}
+
+# How our weekly search can find a paper (primary_paper_candidates.found_by).
+# A review-tab paper is "found by AI" only when it carries one of these: a DOI
+# a reviewer typed in (reviewer_added) or one known only from find_reuse's
+# review does not.
+AI_SEARCH_LINKAGES = ["names_dataset_id", "author_title_search", "llm_memory"]
+
+# Where a mapped primary paper came from, in the order a dataset or paper with
+# several origins is counted: the first that applies (_primary_paper_origin).
+ORIGIN_RECORDS, ORIGIN_IMPORTED, ORIGIN_ADMIN, ORIGIN_AI = 1, 2, 3, 4
 
 
 def _attach_review_confirmations(cursor, source: str, dataset_id: str, papers: List[Dict[str, Any]]) -> None:
     """
-    Add `review_confirmation` ({reviewed_by, reviewed_at, found_by}) to each
-    primary paper a person called primary in primary_paper_candidates, so the
-    page can say who confirmed an AI-found paper and when. No-op when the
-    review table doesn't exist.
+    Add `review_confirmation` ({review_call, reviewed_by, reviewed_at,
+    found_by}) to each primary paper that is a candidate in
+    primary_paper_candidates, so the page can say how the paper was found, who
+    confirmed it and when. `found_by` is what decides whether the page may
+    call the paper AI-found. `review_call` is the candidate's call now; the
+    reviewer and date are those of a primary call, and None when the paper is
+    no longer called primary (it leaves the site on the next apply run, and
+    the page says so instead of "confirmed"). No-op when the review table
+    doesn't exist.
     """
     if not papers or not any(p.get("doi_source") in REVIEWED_PRIMARY_SOURCES for p in papers):
         return
@@ -169,17 +187,19 @@ def _attach_review_confirmations(cursor, source: str, dataset_id: str, papers: L
         return
     cursor.execute(
         """
-        SELECT lower(doi) AS doi, reviewed_by, reviewed_at, found_by
+        SELECT lower(doi) AS doi, review_call, reviewed_by, reviewed_at, found_by
         FROM primary_paper_candidates
-        WHERE source = %s AND dataset_id = %s AND review_call = 'primary'
+        WHERE source = %s AND dataset_id = %s
         """,
         (source, dataset_id),
     )
     calls = {}
     for r in cursor.fetchall():
         r = dict(r)
-        at = r.get("reviewed_at")
-        calls[r["doi"]] = {"reviewed_by": r.get("reviewed_by"),
+        confirmed = r.get("review_call") == "primary"
+        at = r.get("reviewed_at") if confirmed else None
+        calls[r["doi"]] = {"review_call": r.get("review_call"),
+                           "reviewed_by": r.get("reviewed_by") if confirmed else None,
                            "reviewed_at": at.isoformat() if hasattr(at, "isoformat") else at,
                            "found_by": list(r.get("found_by") or [])}
     for p in papers:
@@ -1875,57 +1895,83 @@ def _primary_paper_origin(cursor, source: str, map_tbl: str, id_col: str) -> Dic
     """
     Where an archive's primary papers came from, for the Paper Mapping card.
 
-    A dataset or paper is "recovered by AI" when every row tying it to the
-    archive came from a review (REVIEWED_PRIMARY_SOURCES: an AI proposed it,
-    an admin confirmed it); one row from the archive's own records makes it
-    the records'. DOIs are compared lower-cased.
+    Each mapped (dataset, paper) row has one origin:
 
-      datasets_from_records / datasets_recovered_by_ai   split of mapped datasets
-      papers_from_records / papers_recovered_by_ai       split of distinct papers
+      records           the archive's own records, or a title search
+      imported review   confirmed in find_reuse's review file (doi_source
+                        find_reuse_review). No AI claim: most of those papers
+                        were not model picks
+      added by admin    confirmed in our review tab (doi_source
+                        primary_paper_review) without our search having found
+                        it: a DOI a reviewer typed in, or a paper known only
+                        from find_reuse's review
+      AI search         confirmed in our review tab and found by our weekly
+                        search (found_by has one of AI_SEARCH_LINKAGES)
+
+    A dataset, or a paper mapped to several datasets, with rows of several
+    origins counts once, under the first of those four that applies. So "by
+    AI" means our search found it and nothing else put it on the site. DOIs
+    are compared lower-cased. Without primary_paper_candidates a review-tab
+    row cannot be shown to be AI-found and counts as added by admin.
+
+      datasets_from_records / datasets_imported_review /
+      datasets_added_by_admin / datasets_recovered_by_ai   split of mapped datasets
+      papers_from_records / papers_imported_review /
+      papers_added_by_admin / papers_recovered_by_ai       split of distinct papers
       papers_per_dataset   [{papers: "1"|"2"|"3+", datasets, recovered_by_ai}]
       ai_review            where the AI search stands for no-paper datasets:
                            {waiting, searched_no_paper, confirmed_not_mapped,
                             not_searched}; None without the review table or
                            dataset_status
     """
-    reviewed = sorted(REVIEWED_PRIMARY_SOURCES)
-    out: Dict[str, Any] = {
-        "datasets_from_records": None, "datasets_recovered_by_ai": None,
-        "papers_from_records": None, "papers_recovered_by_ai": None,
-        "papers_per_dataset": [], "ai_review": None,
-    }
+    kinds = (("from_records", ORIGIN_RECORDS), ("imported_review", ORIGIN_IMPORTED),
+             ("added_by_admin", ORIGIN_ADMIN), ("recovered_by_ai", ORIGIN_AI))
+    out: Dict[str, Any] = {f"{unit}_{name}": None for unit in ("datasets", "papers") for name, _ in kinds}
+    out.update({"papers_per_dataset": [], "ai_review": None})
     if not _relation_has_column(cursor, map_tbl, "doi_source"):
         return out
+    has_candidates = _paper_mapping_relation_exists(cursor, "primary_paper_candidates")
+    candidates_join = (
+        "LEFT JOIN primary_paper_candidates c ON c.source = %(source)s "
+        f"AND c.dataset_id = m.{id_col}::text AND lower(c.doi) = lower(m.paper_doi)"
+    ) if has_candidates else ""
+    found_by = "c.found_by" if has_candidates else "NULL::text[]"
+    # One row per mapped (dataset, paper) with its origin; MIN() over a dataset
+    # or a paper then picks the first origin that applies.
+    mapped = f"""
+        mapped AS (
+            SELECT m.{id_col} AS ds, lower(m.paper_doi) AS doi,
+                   CASE WHEN m.doi_source = %(imported)s THEN {ORIGIN_IMPORTED}
+                        WHEN m.doi_source = %(review_tab)s
+                             THEN CASE WHEN {found_by} && %(ai_linkages)s::text[] THEN {ORIGIN_AI}
+                                       ELSE {ORIGIN_ADMIN} END
+                        ELSE {ORIGIN_RECORDS} END AS origin
+            FROM {map_tbl} m
+            {candidates_join}
+        )"""
+    params = {"source": source, "imported": IMPORTED_REVIEW_SOURCE, "review_tab": REVIEW_TAB_SOURCE,
+              "ai_linkages": AI_SEARCH_LINKAGES}
+    by_origin = ", ".join(f"COUNT(*) FILTER (WHERE origin = {code})::int AS {name}" for name, code in kinds)
     cursor.execute(f"""
-        WITH d AS (
-            SELECT {id_col} AS ds, COUNT(DISTINCT lower(paper_doi)) AS n,
-                   bool_and(COALESCE(doi_source, '') = ANY(%s)) AS ai
-            FROM {map_tbl} GROUP BY 1
-        )
+        WITH {mapped},
+        d AS (SELECT ds, COUNT(DISTINCT doi) AS n, MIN(origin) AS origin FROM mapped GROUP BY 1)
         SELECT CASE WHEN n >= 3 THEN '3+' ELSE n::text END AS papers,
-               COUNT(*)::int AS datasets,
-               COUNT(*) FILTER (WHERE ai)::int AS recovered_by_ai
+               COUNT(*)::int AS datasets, {by_origin}
         FROM d GROUP BY 1 ORDER BY 1;
-    """, (reviewed,))
+    """, params)
     buckets = [dict(r) for r in cursor.fetchall()]
-    out["papers_per_dataset"] = buckets
-    total = sum(b["datasets"] for b in buckets)
-    ai = sum(b["recovered_by_ai"] for b in buckets)
-    out["datasets_recovered_by_ai"] = ai
-    out["datasets_from_records"] = total - ai
+    out["papers_per_dataset"] = [{"papers": b["papers"], "datasets": b["datasets"],
+                                  "recovered_by_ai": b["recovered_by_ai"]} for b in buckets]
+    for name, _ in kinds:
+        out[f"datasets_{name}"] = sum(b[name] for b in buckets)
     cursor.execute(f"""
-        WITH p AS (
-            SELECT lower(paper_doi) AS doi,
-                   bool_and(COALESCE(doi_source, '') = ANY(%s)) AS ai
-            FROM {map_tbl} GROUP BY 1
-        )
-        SELECT COUNT(*) FILTER (WHERE NOT ai)::int AS from_records,
-               COUNT(*) FILTER (WHERE ai)::int AS by_ai
-        FROM p;
-    """, (reviewed,))
+        WITH {mapped},
+        p AS (SELECT doi, MIN(origin) AS origin FROM mapped GROUP BY 1)
+        SELECT {by_origin} FROM p;
+    """, params)
     row = dict(cursor.fetchone() or {})
-    out["papers_from_records"] = row.get("from_records")
-    out["papers_recovered_by_ai"] = row.get("by_ai")
+    for name, _ in kinds:
+        out[f"papers_{name}"] = row.get(name)
 
     prefix = (_ARCHIVE_PAPER_TABLES.get(source) or (None,))[0]
     ds_tbl = f"{prefix}_dataset" if prefix else None

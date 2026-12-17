@@ -250,6 +250,36 @@ API settings: `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `AUTH_SECRET`,
 A GitHub OAuth app allows one callback URL, so local and staging each need
 their own app. Callback: `<API_PUBLIC_URL>/api/auth/github/callback`.
 
+### What the site says about where a paper came from
+
+A mapped primary paper has one of four origins. The dataset page shows a chip
+for the last three, and the Paper Mapping card counts each on its own line:
+
+| Origin | How it is known | Chip |
+|---|---|---|
+| The archive's records | any other `doi_source` | none |
+| Imported review | `doi_source` `find_reuse_review`: confirmed in find_reuse's review file | Imported review |
+| Added by admin | `doi_source` `primary_paper_review`, and the candidate's `found_by` has none of our search's linkages: a DOI a reviewer typed in (`reviewer_added`), or a paper known only from find_reuse's review | Added by admin · reviewer |
+| Found by our AI search | `doi_source` `primary_paper_review`, and `found_by` has `names_dataset_id`, `author_title_search` or `llm_memory` | AI-found |
+
+Only the last is called AI-found. `doi_source` says a paper came through a
+review, not how it was found, so the AI claim is decided from `found_by`
+(API: `_primary_paper_origin` and `_attach_review_confirmations` in
+`api/main.py`; frontend: `utils/paperProvenance.ts`). find_reuse's papers
+carry no AI claim: of its 89 confirmed papers 38 were model picks, 42 came
+from its direct pathway and 9 were added by DOI, and the file does not say
+which is which.
+
+On the card, a dataset (or a paper mapped to several datasets) with more than
+one origin counts once, under the first of the four in the order above. So
+"by AI" means our search found it and nothing else put it on the site. The
+dataset page picks a paper's chip the same way when its versions (a preprint
+and its published version) have different origins.
+
+A paper that is still mapped but no longer called primary keeps its chip
+until the next `primary_paper_apply` run takes it off; its tooltip says it is
+leaving instead of who confirmed it.
+
 ### From a confirmation to citations (`primary_paper_apply` DAG)
 
 The DANDI resolver (`utils/paper_resolution.py`) adds the papers a reviewer

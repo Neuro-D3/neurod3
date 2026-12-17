@@ -163,14 +163,51 @@ describe('buildPaperList provenance', () => {
   const paper = (doi: string, source: string, extra: Record<string, unknown> = {}) =>
     ({ paper_doi: doi, work_key: 'w1', work_doi: '10.1/pub', doi_source: source, citing_papers_count: 0, ...extra }) as any;
 
-  it('marks a paper only an AI review found', () => {
-    const [p] = buildPaperList([paper('10.1/pub', 'primary_paper_review', { review_confirmation: { reviewed_by: 'nate' } })], []);
+  const aiConf = { review_confirmation: { reviewed_by: 'nate', found_by: ['llm_memory'] } };
+
+  it('marks a paper only our AI search found', () => {
+    const [p] = buildPaperList([paper('10.1/pub', 'primary_paper_review', aiConf)], []);
     expect(p.provenance?.aiFound).toBe(true);
     expect(p.provenance?.text).toContain('confirmed by nate');
   });
 
-  it('a paper the pipeline also found (another version) is not AI-found', () => {
-    const [p] = buildPaperList([paper('10.1/pub', 'find_reuse_review'), paper('10.1101/pre', 'relatedResource')], []);
+  it("a paper from find_reuse's review is an imported review, not AI-found", () => {
+    const [p] = buildPaperList([paper('10.1/pub', 'find_reuse_review')], []);
+    expect(p.provenance?.origin).toBe('imported_review');
     expect(p.provenance?.aiFound).toBe(false);
+  });
+
+  it('a DOI a reviewer typed in is added by admin', () => {
+    const [p] = buildPaperList(
+      [paper('10.1/pub', 'primary_paper_review', { review_confirmation: { reviewed_by: 'nate', found_by: ['reviewer_added'] } })],
+      [],
+    );
+    expect(p.provenance?.origin).toBe('added_by_admin');
+    expect(p.provenance?.chip).toBe('Added by admin · nate');
+  });
+
+  it('a paper the pipeline also found (another version) is the records\', whatever the other version is', () => {
+    const [p] = buildPaperList([paper('10.1/pub', 'find_reuse_review'), paper('10.1101/pre', 'relatedResource')], []);
+    expect(p.provenance?.origin).toBe('records');
+    const [q] = buildPaperList([paper('10.1/pub', 'primary_paper_review', aiConf), paper('10.1101/pre', 'description')], []);
+    expect(q.provenance?.origin).toBe('records');
+  });
+
+  it('with two review versions the origin is the one the card would count, whichever is shown', () => {
+    // The published version came from our search; its preprint from find_reuse's file.
+    // The card counts that dataset as imported, so the page must not call the paper AI-found.
+    const [p] = buildPaperList([paper('10.1101/pre', 'find_reuse_review'), paper('10.1/pub', 'primary_paper_review', aiConf)], []);
+    expect(p.doi).toBe('10.1/pub');
+    expect(p.provenance?.origin).toBe('imported_review');
+    expect(p.provenance?.aiFound).toBe(false);
+    const [q] = buildPaperList([paper('10.1101/pre', 'primary_paper_review', aiConf), paper('10.1/pub', 'find_reuse_review')], []);
+    expect(q.provenance?.origin).toBe('imported_review');
+    // Added by admin comes before AI search too.
+    const typed = { review_confirmation: { reviewed_by: 'nate', found_by: ['reviewer_added'] } };
+    const [r] = buildPaperList([paper('10.1/pub', 'primary_paper_review', aiConf), paper('10.1101/pre', 'primary_paper_review', typed)], []);
+    expect(r.provenance?.origin).toBe('added_by_admin');
+    // Two versions both found by the search stay AI-found.
+    const [s] = buildPaperList([paper('10.1/pub', 'primary_paper_review', aiConf), paper('10.1101/pre', 'primary_paper_review', aiConf)], []);
+    expect(s.provenance?.origin).toBe('ai_search');
   });
 });

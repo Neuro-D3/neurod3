@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Skeleton, Spinner } from '../components/Loading';
-import { AiFoundMark, AiFoundTag, Button, Eyebrow, HoverCard, HoverRows, INPUT_CLASS, Tab, Tabs, cx } from '../components/ui';
+import { AiFoundMark, Button, Eyebrow, HoverCard, HoverRows, INPUT_CLASS, PaperOriginTag, Tab, Tabs, cx } from '../components/ui';
 import { paperProvenance } from '../utils/paperProvenance';
 import PrimaryPaperReview from './PrimaryPaperReview';
 import { formatDay, plural } from '../utils/reuseMetrics';
@@ -668,9 +668,9 @@ export default function PaperMappingDashboard() {
                           <div className="flex flex-wrap items-start justify-between gap-2">
                             <div>
                               <div className="font-medium text-ink">{paper.paper_title || paper.paper_doi}</div>
-                              {paperProvenance(paper.doi_source, paper.review_confirmation).aiFound && (
+                              {paperProvenance(paper.doi_source, paper.review_confirmation).chip && (
                                 <div className="mt-1">
-                                  <AiFoundTag title={paperProvenance(paper.doi_source, paper.review_confirmation).text} />
+                                  <PaperOriginTag origin={paperProvenance(paper.doi_source, paper.review_confirmation)} />
                                 </div>
                               )}
                               <div className="mt-1 font-mono text-xs text-muted">{paper.paper_doi}</div>
@@ -952,9 +952,20 @@ function FunnelRow({
   );
 }
 
-const AI_RECOVERED = 'Recovered by AI and confirmed by admin';
-const AI_HELP =
-  "Proposed by an AI (find_reuse's review or our weekly search) and confirmed by admin; none came from the archive's own records";
+// The four origins of a mapped primary paper (utils/paperProvenance; counted in api/main.py).
+const AI_RECOVERED = 'Found by our AI search, confirmed by admin';
+const IMPORTED_REVIEW = "Imported from find_reuse's review";
+const ADDED_BY_ADMIN = 'Added by admin';
+const ORIGIN_ORDER_HINT = 'One with several origins counts once, in the first line that applies.';
+const AI_HELP = 'Found by our weekly AI search and confirmed by admin; nothing else put them on the site';
+
+/** The colour of each origin in the funnel bar and its legend. */
+const ORIGIN_SWATCH = {
+  records: 'bg-reuse',
+  imported: 'bg-primary',
+  admin: 'bg-primary-soft',
+  ai: 'bg-reuse-soft',
+};
 
 /**
  * One archive's dataset funnel: ingested (junk removed) split into mapped /
@@ -985,10 +996,25 @@ function DatasetFunnelRows({ entry }: { entry: PaperMappingSourceSummary }) {
   );
   const review = entry.ai_review;
   const byAi = entry.datasets_recovered_by_ai ?? 0;
-  // Archives the AI search has touched; elsewhere the hovers say it hasn't run yet.
-  const searched = byAi > 0 || (review ? review.waiting + review.searched_no_paper + review.confirmed_not_mapped > 0 : false);
-  const fromRecords = Math.max(0, mapped - byAi);
+  const imported = entry.datasets_imported_review ?? 0;
+  const byAdmin = entry.datasets_added_by_admin ?? 0;
+  const reviewed = byAi + imported + byAdmin;
+  // Archives the review has touched; elsewhere the hovers say the AI search hasn't run yet.
+  const searched = reviewed > 0 || (review ? review.waiting + review.searched_no_paper + review.confirmed_not_mapped > 0 : false);
+  const fromRecords = Math.max(0, mapped - reviewed);
   const swatch = (cls: string) => <span className={`mr-1.5 inline-block h-2 w-3 rounded-sm align-middle ${cls}`} aria-hidden="true" />;
+  const originRows: Array<[React.ReactNode, React.ReactNode]> = [
+    [<>{swatch(ORIGIN_SWATCH.records)}From {entry.source}'s records</>, formatNumber(fromRecords)],
+  ];
+  // All four lines for an archive the review has touched, zeros included; elsewhere only the two that can apply.
+  if (searched || imported > 0) originRows.push([<>{swatch(ORIGIN_SWATCH.imported)}{IMPORTED_REVIEW}</>, formatNumber(imported)]);
+  if (searched || byAdmin > 0) originRows.push([<>{swatch(ORIGIN_SWATCH.admin)}{ADDED_BY_ADMIN}</>, formatNumber(byAdmin)]);
+  originRows.push([<>{swatch(ORIGIN_SWATCH.ai)}{AI_RECOVERED}</>, formatNumber(byAi)]);
+  const mappedParts = [
+    imported > 0 ? `${formatNumber(imported)} from an imported review` : '',
+    byAdmin > 0 ? `${formatNumber(byAdmin)} added by admin` : '',
+    byAi > 0 ? `${formatNumber(byAi)} found by AI` : '',
+  ].filter(Boolean);
   const junk = Object.entries(entry.junk_reasons || {});
   return (
     <>
@@ -997,11 +1023,13 @@ function DatasetFunnelRows({ entry }: { entry: PaperMappingSourceSummary }) {
       <div
         className="col-span-2 flex h-2 overflow-hidden rounded-full bg-line-2"
         role="img"
-        aria-label={`${formatNumber(mapped)} mapped${byAi > 0 ? ` (${formatNumber(byAi)} recovered by AI)` : ''}, ${formatNumber(noPaper)} no paper found, ${formatNumber(pending)} pending`}
+        aria-label={`${formatNumber(mapped)} mapped${mappedParts.length ? ` (${mappedParts.join(', ')})` : ''}, ${formatNumber(noPaper)} no paper found, ${formatNumber(pending)} pending`}
       >
-        <div className="bg-reuse" style={{ width: pct(fromRecords) }} />
-        {/* Lighter blue: mapped only through an AI proposal an admin confirmed. */}
-        <div className="bg-reuse-soft" style={{ width: pct(byAi) }} title={`${formatNumber(byAi)} recovered by AI and confirmed by admin`} />
+        <div className={ORIGIN_SWATCH.records} style={{ width: pct(fromRecords) }} />
+        {/* Mapped through a review instead of the archive's records, one shade per origin. */}
+        <div className={ORIGIN_SWATCH.imported} style={{ width: pct(imported) }} title={`${formatNumber(imported)} imported from find_reuse's review`} />
+        <div className={ORIGIN_SWATCH.admin} style={{ width: pct(byAdmin) }} title={`${formatNumber(byAdmin)} added by admin`} />
+        <div className={ORIGIN_SWATCH.ai} style={{ width: pct(byAi) }} title={`${formatNumber(byAi)} found by our AI search and confirmed by admin`} />
         <div className="bg-bar" style={{ width: pct(noPaper) }} />
         <div className="bg-mention" style={{ width: pct(pending) }} />
       </div>
@@ -1012,16 +1040,13 @@ function DatasetFunnelRows({ entry }: { entry: PaperMappingSourceSummary }) {
         details={
           <>
             <span className="mb-1.5 block font-medium text-ink">Datasets with a primary paper</span>
-            <HoverRows
-              rows={[
-                [<>{swatch('bg-reuse')}From {entry.source}'s records</>, formatNumber(fromRecords)],
-                [<>{swatch('bg-reuse-soft')}{AI_RECOVERED}</>, formatNumber(byAi)],
-              ]}
-            />
+            <HoverRows rows={originRows} />
+            {reviewed > 0 ? <span className="mt-1.5 block text-muted">{ORIGIN_ORDER_HINT}</span> : null}
             {!searched ? <span className="mt-2 block text-muted">The weekly AI search covers DANDI only so far.</span> : null}
           </>
         }
-        note={byAi > 0 ? <AiNote text={`${plural(byAi, 'dataset', 'datasets')} by AI`} to={reviewLink(entry.source, 'confirmed')} title={AI_HELP} /> : null}
+        // No link: the review tab has no list of exactly these (its Confirmed filter also holds imported and admin-added ones).
+        note={byAi > 0 ? <AiNote text={`${plural(byAi, 'dataset', 'datasets')} by AI`} title={AI_HELP} /> : null}
       />
       <FunnelRow
         dot="bg-bar"
@@ -1097,24 +1122,30 @@ function DatasetFunnelRows({ entry }: { entry: PaperMappingSourceSummary }) {
 /** Primary papers: one row, with the split by origin and papers per dataset on hover. */
 function PrimaryPapersRow({ entry }: { entry: PaperMappingSourceSummary }) {
   const byAi = entry.papers_recovered_by_ai ?? 0;
+  const imported = entry.papers_imported_review ?? 0;
+  const byAdmin = entry.papers_added_by_admin ?? 0;
+  const reviewed = byAi + imported + byAdmin;
   const buckets = entry.papers_per_dataset || [];
+  const showOrigins = reviewed > 0 && typeof entry.papers_from_records === 'number';
+  // Shown only when a review put a paper on the site (showOrigins), and then all four lines, zeros included.
+  const originRows: Array<[React.ReactNode, React.ReactNode]> = [
+    [`From ${entry.source}'s records`, formatNumber(entry.papers_from_records)],
+    [IMPORTED_REVIEW, formatNumber(imported)],
+    [ADDED_BY_ADMIN, formatNumber(byAdmin)],
+    [AI_RECOVERED, formatNumber(byAi)],
+  ];
   const details = (
     <>
-      {byAi > 0 && typeof entry.papers_from_records === 'number' && (
+      {showOrigins && (
         <>
           <span className="mb-1.5 block font-medium text-ink">Where the papers came from</span>
-          <HoverRows
-            rows={[
-              [`From ${entry.source}'s records`, formatNumber(entry.papers_from_records)],
-              [AI_RECOVERED, formatNumber(byAi)],
-            ]}
-          />
-          <span className="mt-1.5 block text-muted">Each paper counted once; several datasets can share one.</span>
+          <HoverRows rows={originRows} />
+          <span className="mt-1.5 block text-muted">Each paper counted once; several datasets can share one. {ORIGIN_ORDER_HINT}</span>
         </>
       )}
       {buckets.length > 0 && (
         <>
-          <span className={cx('mb-1.5 block font-medium text-ink', byAi > 0 && 'mt-3')}>Papers per mapped dataset</span>
+          <span className={cx('mb-1.5 block font-medium text-ink', showOrigins && 'mt-3')}>Papers per mapped dataset</span>
           <HoverRows
             rows={buckets.map((b) => [
               b.papers === '3+' ? '3 or more papers' : plural(Number(b.papers), 'paper', 'papers'),
@@ -1129,7 +1160,7 @@ function PrimaryPapersRow({ entry }: { entry: PaperMappingSourceSummary }) {
     <FunnelRow
       label="Primary papers"
       value={formatNumber(entry.distinct_mapped_primary_papers)}
-      details={byAi > 0 || buckets.length > 0 ? details : undefined}
+      details={showOrigins || buckets.length > 0 ? details : undefined}
       note={byAi > 0 ? <AiNote text={`${plural(byAi, 'paper', 'papers')} by AI`} title={`${AI_HELP}. Counted once each: several datasets can share one paper.`} /> : null}
     />
   );

@@ -87,10 +87,18 @@ export interface PaperMappingSourceSummary extends DatasetFunnel {
   source: 'CRCNS' | 'DANDI' | 'OpenNeuro' | 'SPARC';
   datasets_with_mapped_papers: number;
   distinct_mapped_primary_papers: number;
-  /** Mapped datasets and distinct papers split by origin: the archive's records, or AI-found and admin-confirmed only. */
+  /**
+   * Mapped datasets and distinct papers split by origin: the archive's records,
+   * find_reuse's imported review, added by admin, or found by our AI search
+   * and confirmed. One with several origins counts once, in that order.
+   */
   datasets_from_records?: number | null;
+  datasets_imported_review?: number | null;
+  datasets_added_by_admin?: number | null;
   datasets_recovered_by_ai?: number | null;
   papers_from_records?: number | null;
+  papers_imported_review?: number | null;
+  papers_added_by_admin?: number | null;
   papers_recovered_by_ai?: number | null;
   /** Mapped datasets by how many primary papers they have ("1", "2", "3+"). */
   papers_per_dataset?: Array<{ papers: string; datasets: number; recovered_by_ai: number }>;
@@ -144,7 +152,7 @@ export interface PaperMappingPrimaryPaper {
   paper_doi: string;
   doi_source?: string | null;
   relation_type?: string | null;
-  /** Who confirmed an AI-found paper, and when (primary_paper_candidates). */
+  /** How a paper that came through a review was found, who confirmed it and when (primary_paper_candidates). */
   review_confirmation?: ReviewConfirmation | null;
   resolved_at?: string | null;
   run_id?: string | null;
@@ -249,7 +257,7 @@ export interface DatasetDetailPaper {
   paper_doi: string;
   doi_source?: string | null;
   relation_type?: string | null;
-  /** Who confirmed an AI-found paper, and when (primary_paper_candidates). */
+  /** How a paper that came through a review was found, who confirmed it and when (primary_paper_candidates). */
   review_confirmation?: ReviewConfirmation | null;
   paper_title?: string | null;
   authors?: string[] | null;

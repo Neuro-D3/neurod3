@@ -484,7 +484,7 @@ export function AiFoundMark({ title, className }: { title: string; className?: s
   );
 }
 
-/** "AI-found" chip: the sparkle plus a word, for a primary paper an AI proposed and a person confirmed. */
+/** "AI-found" chip: the sparkle plus a word, for a primary paper our AI search found and a person confirmed. */
 export function AiFoundTag({ title }: { title: string }) {
   return (
     <span
@@ -493,6 +493,25 @@ export function AiFoundTag({ title }: { title: string }) {
     >
       <AiFoundMark title={title} />
       AI-found
+    </span>
+  );
+}
+
+/**
+ * The chip beside a primary paper that came through a review instead of the
+ * archive's records (utils/paperProvenance). Only a paper our AI search found
+ * gets the sparkle; an imported review or a paper an admin added gets a plain
+ * chip, with no AI claim. Nothing for a paper from the archive's records.
+ */
+export function PaperOriginTag({ origin }: { origin: { aiFound: boolean; chip: string | null; text: string } }) {
+  if (!origin.chip) return null;
+  if (origin.aiFound) return <AiFoundTag title={origin.text} />;
+  return (
+    <span
+      title={origin.text}
+      className="inline-flex h-[22px] items-center whitespace-nowrap rounded border border-line px-[6px] text-xs font-bold leading-none text-ink-2"
+    >
+      {origin.chip}
     </span>
   );
 }
