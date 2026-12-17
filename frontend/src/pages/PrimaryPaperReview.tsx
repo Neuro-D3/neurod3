@@ -164,7 +164,28 @@ const CALL_LABEL: Record<ReviewCall, string> = {
   unsure: 'Unsure',
 };
 
-const CALL_TONE: Record<ReviewCall, TagTone> = { primary: 'reuse', not_primary: 'mention', unsure: 'tan' };
+// One colour per call, the same on its button and on the tag it leaves: blue
+// for primary, red for not primary, amber for unsure.
+const CALL_TONE: Record<ReviewCall, TagTone> = { primary: 'reuse', not_primary: 'danger', unsure: 'warn' };
+
+const CALL_BUTTON_BASE =
+  'inline-flex h-8 items-center justify-center gap-1.5 whitespace-nowrap rounded-[5px] border px-3 text-[13px] font-bold leading-none transition-colors disabled:cursor-not-allowed disabled:opacity-50';
+
+/** A call button: outlined in its colour until chosen, then filled with a tick. Full class names, so Tailwind keeps them. */
+const CALL_BUTTON: Record<ReviewCall, { idle: string; chosen: string }> = {
+  primary: {
+    idle: 'border-reuse/60 bg-surface text-reuse-ink hover:bg-reuse-tint',
+    chosen: 'border-reuse bg-reuse-tint text-reuse-ink shadow-[inset_0_0_0_1px] shadow-reuse',
+  },
+  not_primary: {
+    idle: 'border-danger/60 bg-surface text-danger-ink hover:bg-danger-tint',
+    chosen: 'border-danger bg-danger-tint text-danger-ink shadow-[inset_0_0_0_1px] shadow-danger',
+  },
+  unsure: {
+    idle: 'border-warn/60 bg-surface text-warn-ink hover:bg-warn-tint',
+    chosen: 'border-warn bg-warn-tint text-warn-ink shadow-[inset_0_0_0_1px] shadow-warn',
+  },
+};
 
 const VERDICT_TONE: Record<string, TagTone> = { primary: 'primary', related: 'neutral', unrelated: 'neutral' };
 
@@ -505,10 +526,18 @@ function ReviewWorkspace({ login, onSignOut }: { login: string; onSignOut: () =>
 /** A panel that slides in from the right (full screen on a phone); Escape or the backdrop closes it. */
 function Drawer({ label, onClose, children }: { label: string; onClose: () => void; children: React.ReactNode }) {
   const closeRef = useRef<HTMLButtonElement>(null);
+  // The page behind re-renders after every call and hands over a new onClose.
+  // Keeping the latest one in a ref lets the set-up below run once per open:
+  // focus goes to Close when the drawer opens and is never taken again, so
+  // Enter after a call does not close the drawer.
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  });
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
     closeRef.current?.focus();
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onCloseRef.current();
     document.addEventListener('keydown', onKey);
     const overflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
@@ -517,7 +546,7 @@ function Drawer({ label, onClose, children }: { label: string; onClose: () => vo
       document.body.style.overflow = overflow;
       before?.focus?.();
     };
-  }, [onClose]);
+  }, []);
   return (
     <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label={label}>
       <button type="button" aria-label="Close" tabIndex={-1} className="absolute inset-0 bg-navy/40" onClick={onClose} />
@@ -628,7 +657,21 @@ function ReviewDetailPanel({ source, datasetId, onChanged }: { source: string; d
   const [newDoi, setNewDoi] = useState('');
   const [showAll, setShowAll] = useState(false);
   const panelRef = useRef<HTMLElement>(null);
-
+  // The control that made a call, to hand focus back to once the call is saved.
+  // Every button is disabled while a call is in flight, and a called paper's
+  // card can move down the list; either drops focus to the page. A control
+  // the call itself disabled ("None of these" once the dataset is closed, "Add
+  // as primary" once its field is empty) cannot take focus back: the panel's
+  // heading takes it, so focus stays inside the drawer.
+  const refocus = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    const el = refocus.current;
+    refocus.current = null;
+    const lost = () => !document.activeElement || document.activeElement === document.body;
+    if (!el || !lost()) return;
+    if (el.isConnected) el.focus({ preventScroll: true });
+    if (lost()) document.getElementById('review-detail-title')?.focus({ preventScroll: true });
+  });
 
   useEffect(() => {
     let cancelled = false;
@@ -641,6 +684,7 @@ function ReviewDetailPanel({ source, datasetId, onChanged }: { source: string; d
   }, [datasetId]);
 
   const run = async (key: string, action: () => Promise<ReviewDetail>) => {
+    const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setBusy(key);
     setError(null);
     try {
@@ -652,6 +696,7 @@ function ReviewDetailPanel({ source, datasetId, onChanged }: { source: string; d
       return false;
     } finally {
       setBusy(null);
+      refocus.current = focused;
     }
   };
 
@@ -669,6 +714,18 @@ function ReviewDetailPanel({ source, datasetId, onChanged }: { source: string; d
   const searched = detail.candidates.filter((c) => !c.found_by.every((f) => f === 'find_reuse_review' || f === 'exclusion_list'));
   const known = detail.candidates.filter((c) => !searched.includes(c));
   const hasPrimary = detail.candidates.some((c) => c.review_call === 'primary');
+  // "None of these" closes the dataset, so it waits until no paper is called primary or unsure (the API refuses too).
+  const unsure = detail.candidates.filter((c) => c.review_call === 'unsure');
+  const nonePaperBlocked = hasPrimary
+    ? 'A paper is called primary. Clear that call first.'
+    : unsure.length
+      ? `Still marked unsure: ${unsure
+          .slice(0, 3)
+          .map((c) => `“${c.title || c.doi}”`)
+          .join('; ')}${unsure.length > 3 ? ` and ${unsure.length - 3} more` : ''}. Call ${
+          unsure.length === 1 ? 'it' : 'each'
+        } primary or not primary, or clear the call, first.`
+      : null;
 
   return (
     <section ref={panelRef} className="flex scroll-mt-16 flex-col gap-4 rounded-md border border-line bg-surface p-5 shadow-card" aria-labelledby="review-detail-title">
@@ -691,7 +748,7 @@ function ReviewDetailPanel({ source, datasetId, onChanged }: { source: string; d
             </a>
           ) : null}
         </div>
-        <h2 id="review-detail-title" className="m-0 text-[19px] font-bold leading-snug text-ink">
+        <h2 id="review-detail-title" tabIndex={-1} className="m-0 text-[19px] font-bold leading-snug text-ink focus:outline-none">
           {dataset.title || 'Untitled dataset'}
         </h2>
         {dataset.authors?.length ? <p className="m-0 text-[13px] text-ink-2">{authorLine(dataset.authors, 8)}</p> : null}
@@ -771,13 +828,19 @@ function ReviewDetailPanel({ source, datasetId, onChanged }: { source: string; d
           <Button
             size="sm"
             variant="ghost"
-            disabled={!!busy || hasPrimary || review.status === 'rejected'}
-            title={hasPrimary ? 'A paper is called primary; clear that call first' : 'Call every uncalled paper not primary'}
+            disabled={!!busy || !!nonePaperBlocked || review.status === 'rejected'}
+            title={nonePaperBlocked ?? 'Call every uncalled paper not primary'}
             onClick={() => run('none', () => markNoPrimaryPaper(source, datasetId))}
           >
             {busy === 'none' ? <Spinner /> : null}
             None of these: no primary paper
           </Button>
+          {/* In the page, not only a tooltip: a phone has no hover. */}
+          {nonePaperBlocked && review.status !== 'rejected' ? (
+            <p className="m-0 basis-full text-[12.5px] text-warn-ink" role="status">
+              {nonePaperBlocked}
+            </p>
+          ) : null}
           <Note>
             The next daily primary_paper_apply run maps a confirmed paper, with its citations. It also removes a paper from the dataset page once
             it is called not primary or unsure.
@@ -865,20 +928,23 @@ function CandidateCard({
       ) : null}
 
       <div className="mt-3 flex flex-wrap items-center gap-2">
-        {calls.map((call) => (
-          <Button
-            key={call}
-            size="sm"
-            variant={c.review_call === call ? 'primary' : 'ghost'}
-            aria-pressed={c.review_call === call}
-            disabled={!!busy}
-            onClick={() => onCall(c.review_call === call ? null : call, note)}
-            title={c.review_call === call ? 'Click again to clear this call' : undefined}
-          >
-            {busy === `${c.doi}:${c.review_call === call ? null : call}` ? <Spinner /> : null}
-            {CALL_LABEL[call]}
-          </Button>
-        ))}
+        {calls.map((call) => {
+          const chosen = c.review_call === call;
+          return (
+            <button
+              key={call}
+              type="button"
+              className={cx(CALL_BUTTON_BASE, chosen ? CALL_BUTTON[call].chosen : CALL_BUTTON[call].idle)}
+              aria-pressed={chosen}
+              disabled={!!busy}
+              onClick={() => onCall(chosen ? null : call, note)}
+              title={chosen ? 'Click again to clear this call' : undefined}
+            >
+              {busy === `${c.doi}:${chosen ? null : call}` ? <Spinner /> : chosen ? <span aria-hidden="true">✓</span> : null}
+              {CALL_LABEL[call]}
+            </button>
+          );
+        })}
         <label className="min-w-[12rem] flex-1">
           <span className="sr-only">Note for {c.doi}</span>
           <input className={`${INPUT_CLASS} h-8 w-full text-[12.5px]`} placeholder="Note (optional, saved with the call)" value={note} onChange={(e) => setNote(e.target.value)} />

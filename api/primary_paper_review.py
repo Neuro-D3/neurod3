@@ -95,6 +95,19 @@ def review_status(calls: Iterable[Optional[str]], search_status: str) -> str:
     return search_status
 
 
+def unsure_blocks_message(papers: List[Dict[str, Any]]) -> str:
+    """Why "no primary paper" is refused: the papers still called unsure, by title (DOI when there is none)."""
+    def name(p: Dict[str, Any]) -> str:
+        text = " ".join(str(p.get("title") or p.get("doi") or "a paper").split())
+        return text if len(text) <= 90 else text[:89].rstrip() + "…"
+
+    shown = "; ".join(f"“{name(p)}”" for p in papers[:3])
+    more = f" and {len(papers) - 3} more" if len(papers) > 3 else ""
+    one = len(papers) == 1
+    return (f"{'A paper is' if one else f'{len(papers)} papers are'} still marked unsure: {shown}{more}. "
+            f"Call {'it' if one else 'each'} primary or not primary, or clear the call, first.")
+
+
 def _search_status(row: Dict[str, Any]) -> str:
     """What the search said, for a dataset whose calls were cleared."""
     if row.get("status") in (STATUS_PROPOSED, STATUS_NONE_CHOSEN, "no_candidates", "error"):
@@ -504,15 +517,28 @@ def add_paper(source: str, dataset_id: str, body: AddPaperBody,
 @router.post("/{source}/{dataset_id}/no-primary-paper")
 def no_primary_paper(source: str, dataset_id: str, body: NoPaperBody,
                      reviewer: Reviewer = Depends(require_reviewer)) -> Dict[str, Any]:
-    """None of the papers is the dataset's own: call every uncalled one not_primary."""
+    """
+    None of the papers is the dataset's own: call every uncalled one
+    not_primary and close the dataset as rejected.
+
+    Refused (409) while a paper is called primary or unsure. Either call
+    means the dataset is not settled: review_status() would make it confirmed
+    or unsure, so closing it here would take it out of the queue with an open
+    question on it, and the next call would flip it back.
+    """
     source = _source(source)
     note = (body.note or "").strip() or None
     with _conn() as conn, conn.cursor(row_factory=dict_row) as cursor:
         _lock_review(cursor, source, dataset_id)
-        cursor.execute(f"SELECT 1 FROM {CANDIDATES_TABLE} WHERE source = %s AND dataset_id = %s "
-                       "AND review_call = 'primary' LIMIT 1", (source, dataset_id))
-        if cursor.fetchone():
+        cursor.execute(
+            f"SELECT doi, title, review_call FROM {CANDIDATES_TABLE} WHERE source = %s AND dataset_id = %s "
+            "AND review_call IN ('primary', 'unsure') ORDER BY doi", (source, dataset_id))
+        open_calls = cursor.fetchall()
+        if any(c["review_call"] == CALL_PRIMARY for c in open_calls):
             raise HTTPException(status_code=409, detail="A paper is called primary; clear that call first")
+        unsure = [c for c in open_calls if c["review_call"] == CALL_UNSURE]
+        if unsure:
+            raise HTTPException(status_code=409, detail=unsure_blocks_message(unsure))
         cursor.execute(
             f"""
             UPDATE {CANDIDATES_TABLE}

@@ -243,9 +243,12 @@ is shown or fetched until the API accepts the reviewer.
   reasoning, and every candidate with its title, authors, venue, DOI link,
   linkage and the evidence behind it, the model's verdict and note, and the
   abstract.
-- **Calls:** Primary / Not primary / Unsure per paper, with an optional note;
-  clicking a call again clears it. "Add as primary" takes a DOI the search
-  missed. "None of these" calls every uncalled paper not primary.
+- **Calls:** Primary (blue) / Not primary (red) / Unsure (amber) per paper,
+  with an optional note; clicking a call again clears it. "Add as primary"
+  takes a DOI the search missed. "None of these" calls every uncalled paper
+  not primary and closes the dataset as "no primary paper". It is refused
+  while a paper is called primary or unsure, and names the papers still
+  marked unsure: a dataset with an open question stays in the queue.
 - **Dataset status from the calls:** any paper called primary → confirmed;
   else any unsure → unsure; every paper called not primary → no primary paper;
   otherwise it stays as the search left it.

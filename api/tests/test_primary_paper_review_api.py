@@ -211,7 +211,76 @@ def test_no_primary_paper(client):
     assert d["review"]["review_note"] == "Methods dataset"
     assert {c["review_call"] for c in d["candidates"]} == {"not_primary"}
     client.post("/api/reviews/primary-papers/DANDI/000001/calls", json={"doi": "10.1000/a", "call": "primary"})
+    refused = client.post("/api/reviews/primary-papers/DANDI/000001/no-primary-paper", json={})
+    assert refused.status_code == 409
+    assert refused.json()["detail"] == "A paper is called primary; clear that call first"
+
+
+def test_no_primary_paper_is_refused_while_a_paper_is_unsure(client):
+    """B8: the dataset used to be closed as rejected with an open question on it."""
+    calls = "/api/reviews/primary-papers/DANDI/000001/calls"
+    no_paper = "/api/reviews/primary-papers/DANDI/000001/no-primary-paper"
+    d = client.post(calls, json={"doi": "10.1000/b", "call": "unsure", "note": "check with the lab"}).json()
+    assert d["review"]["status"] == "unsure"
+
+    refused = client.post(no_paper, json={"note": "none of these"})
+    assert refused.status_code == 409
+    assert refused.json()["detail"] == ("A paper is still marked unsure: “A related review”. "
+                                        "Call it primary or not primary, or clear the call, first.")
+    # Nothing was written: the other paper is still uncalled, the dataset still unsure, no note.
+    d = client.get("/api/reviews/primary-papers/DANDI/000001").json()
+    assert d["review"]["status"] == "unsure" and d["review"]["review_note"] is None
+    assert {c["doi"]: c["review_call"] for c in d["candidates"]} == {"10.1000/a": None, "10.1000/b": "unsure"}
+    assert next(c for c in d["candidates"] if c["doi"] == "10.1000/b")["review_note"] == "check with the lab"
+
+    # Once the unsure call is settled it goes through, and the status is what the calls say.
+    client.post(calls, json={"doi": "10.1000/b", "call": "not_primary"})
+    d = client.post(no_paper, json={"note": "none of these"}).json()
+    assert d["review"]["status"] == "rejected" and d["review"]["review_note"] == "none of these"
+    assert {c["review_call"] for c in d["candidates"]} == {"not_primary"}
+    assert R.review_status([c["review_call"] for c in d["candidates"]], "proposed") == d["review"]["status"]
+    # The next call on a paper no longer flips the dataset to a status it should have had all along.
+    d = client.post(calls, json={"doi": "10.1000/a", "call": "not_primary", "note": "again"}).json()
+    assert d["review"]["status"] == "rejected"
+
+
+def test_clearing_the_unsure_call_also_lets_no_primary_paper_through(client):
+    calls = "/api/reviews/primary-papers/DANDI/000001/calls"
+    client.post(calls, json={"doi": "10.1000/a", "call": "unsure"})
     assert client.post("/api/reviews/primary-papers/DANDI/000001/no-primary-paper", json={}).status_code == 409
+    client.post(calls, json={"doi": "10.1000/a", "call": None})
+    d = client.post("/api/reviews/primary-papers/DANDI/000001/no-primary-paper", json={}).json()
+    assert d["review"]["status"] == "rejected"
+    assert {c["review_call"] for c in d["candidates"]} == {"not_primary"}
+
+
+def test_a_primary_call_is_named_before_an_unsure_one(client):
+    calls = "/api/reviews/primary-papers/DANDI/000001/calls"
+    client.post(calls, json={"doi": "10.1000/a", "call": "primary"})
+    client.post(calls, json={"doi": "10.1000/b", "call": "unsure"})
+    refused = client.post("/api/reviews/primary-papers/DANDI/000001/no-primary-paper", json={})
+    assert refused.status_code == 409 and "called primary" in refused.json()["detail"]
+
+
+def test_no_primary_paper_on_a_dataset_with_no_papers(client, db):
+    with psycopg.connect(db) as conn:
+        conn.execute("INSERT INTO primary_paper_reviews (source, dataset_id, status) VALUES ('DANDI', '000009', 'no_candidates')")
+    d = client.post("/api/reviews/primary-papers/DANDI/000009/no-primary-paper", json={"note": "asked the lab"}).json()
+    assert d["review"]["status"] == "rejected" and d["review"]["reviewed_by"] == "naterose"
+    assert d["candidates"] == []
+    assert client.post("/api/reviews/primary-papers/DANDI/999999/no-primary-paper", json={}).status_code == 404
+
+
+def test_unsure_blocks_message_names_the_papers():
+    tail = "Call it primary or not primary, or clear the call, first."
+    assert R.unsure_blocks_message([{"doi": "10.1/a", "title": "  The   V1\n paper "}]) == \
+        f"A paper is still marked unsure: “The V1 paper”. {tail}"
+    assert R.unsure_blocks_message([{"doi": "10.1/a", "title": None}]) == f"A paper is still marked unsure: “10.1/a”. {tail}"
+    five = [{"doi": f"10.1/{c}", "title": c.upper()} for c in "abcde"]
+    assert R.unsure_blocks_message(five) == ("5 papers are still marked unsure: “A”; “B”; “C” and 2 more. "
+                                             "Call each primary or not primary, or clear the call, first.")
+    long = R.unsure_blocks_message([{"doi": "10.1/a", "title": "word " * 40}])
+    assert "…”" in long and len(long) < 200
 
 
 REMOVALS = """
