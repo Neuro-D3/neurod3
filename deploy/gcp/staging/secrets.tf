@@ -92,14 +92,28 @@ resource "google_secret_manager_secret_version" "airflow_fernet_key" {
 
 # Review-tab sign-in. The API's env pins these two version numbers, so a new
 # value here rolls out a new API revision on the same apply.
+#
+# create_before_destroy: a new value replaces the version. The serving API
+# revision still pins the old one, so the new version is written first, the API
+# moves to it, and only then is the old version deleted. The default order
+# (delete first) would leave the API pinned to a deleted version if the apply
+# stopped in between, and it could not start a new instance.
 resource "google_secret_manager_secret_version" "review_auth_secret" {
   secret      = google_secret_manager_secret.this["review_auth_secret"].id
   secret_data = random_password.review_auth.result
+
+  lifecycle {
+    create_before_destroy = true
+  }
 }
 
 resource "google_secret_manager_secret_version" "github_client_secret" {
   secret      = google_secret_manager_secret.this["github_client_secret"].id
   secret_data = var.github_client_secret
+
+  lifecycle {
+    create_before_destroy = true
+  }
 }
 
 # ─── Per-secret accessor IAM ────────────────────────────────────────────────

@@ -224,7 +224,8 @@ the tab then shows no sign-in button and every review endpoint answers 401.
 - **Secrets:** the client secret lives in `d3-staging-github-client-secret`, the
   session-signing secret (generated) in `d3-staging-review-auth-secret`. The API
   reads the version Terraform wrote, so change the client secret in
-  `terraform.tfvars` and apply; a version added by hand is not picked up. Replacing
+  `terraform.tfvars` and apply; a version added by hand is not picked up. The old
+  version is deleted last, after the API has moved to the new one. Replacing
   `random_password.review_auth` signs everyone out.
 - **Never set `AUTH_DEV_LOGIN_USER` here.** It is a sign-in without GitHub, for
   local work only.
