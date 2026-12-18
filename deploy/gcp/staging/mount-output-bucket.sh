@@ -32,6 +32,7 @@ fi
 # ─── 1. gcsfuse from Google's apt repo ───────────────────────────────────────
 if ! command -v gcsfuse >/dev/null 2>&1; then
   export DEBIAN_FRONTEND=noninteractive
+  # shellcheck source=/dev/null
   CODENAME="$(. /etc/os-release && echo "$VERSION_CODENAME")"
   install -m 0755 -d /etc/apt/keyrings
   # gpg refuses to overwrite in batch mode; a keyring left by an earlier run
@@ -95,4 +96,5 @@ else
   mount "$MOUNT_POINT"
   echo "Mounted gs://${BUCKET} at ${MOUNT_POINT}"
 fi
+# shellcheck disable=SC2012  # just a human-readable listing for the log
 ls -la "$MOUNT_POINT" | head -20
