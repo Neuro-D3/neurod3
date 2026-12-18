@@ -8,6 +8,11 @@ output "frontend_url" {
   value       = google_cloud_run_v2_service.frontend.uri
 }
 
+output "github_oauth_callback_url" {
+  description = "Authorization callback URL to enter in the GitHub OAuth app for review-tab sign-in. Empty until api_public_url is set."
+  value       = var.api_public_url == "" ? "" : "${trimsuffix(var.api_public_url, "/")}/api/auth/github/callback"
+}
+
 output "landing_url" {
   description = "Public run.app URL of the datareuse.org landing page."
   value       = google_cloud_run_v2_service.landing.uri

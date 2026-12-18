@@ -142,6 +142,38 @@ variable "airflow_fernet_key" {
   sensitive   = true
 }
 
+# ─── Review-tab sign-in (GitHub OAuth, api/auth.py) ─────────────────────────
+variable "github_client_id" {
+  description = "Client ID of the GitHub OAuth app for the Paper Mapping review tab. Empty = sign-in off. Setting it requires the four variables below."
+  type        = string
+  default     = ""
+}
+
+variable "github_client_secret" {
+  description = "Client secret of that GitHub OAuth app. Set it in terraform.tfvars (not committed); the API reads the secret version Terraform writes from this value."
+  type        = string
+  default     = "REPLACE_ME"
+  sensitive   = true
+}
+
+variable "review_allowed_github_users" {
+  description = "GitHub logins allowed to review, comma-separated, case-insensitive. Checked on every request, so an apply that removes a login locks it out at once."
+  type        = string
+  default     = ""
+}
+
+variable "api_public_url" {
+  description = "Public https:// address of the API, without a trailing slash. The GitHub OAuth app's callback URL must be exactly <api_public_url>/api/auth/github/callback (see the github_oauth_callback_url output)."
+  type        = string
+  default     = ""
+}
+
+variable "frontend_public_url" {
+  description = "Public https:// address reviewers are sent back to after sign-in, e.g. https://neuro.datareuse.org. It must also be an origin the API allows (allowed_origins)."
+  type        = string
+  default     = ""
+}
+
 # ─── CI/CD (GitHub Actions → Workload Identity Federation) ───────────────────
 variable "github_repo" {
   description = "GitHub repository (owner/name) allowed to impersonate the deployer SA via Workload Identity Federation."

@@ -42,6 +42,14 @@ allowed_origins = "" # e.g. "https://neuro-d3-frontend-xxxxxxxxxx-uw.a.run.app"
 openrouter_api_key = "REPLACE_ME"
 airflow_fernet_key = "REPLACE_ME" # python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 
+# Review-tab sign-in (GitHub OAuth). Leave github_client_id empty to keep
+# sign-in off. To turn it on, set all five: see "Review tab sign-in" in DEPLOY.md.
+github_client_id            = ""           # from the GitHub OAuth app's page
+github_client_secret        = "REPLACE_ME" # "Generate a new client secret" on that page
+review_allowed_github_users = ""           # e.g. "NathanielRose,bendichter,yarikoptic,rly"
+api_public_url              = ""           # e.g. "https://neuro-d3-api-xxxxxxxxxx-uw.a.run.app" (the `api_url` output)
+frontend_public_url         = ""           # e.g. "https://neuro.datareuse.org"
+
 # CI/CD (GitHub Actions → WIF)
 github_repo = "Neuro-D3/neurod3"
 # Phase 1 (testing on PRs): false — any ref in github_repo may deploy.
