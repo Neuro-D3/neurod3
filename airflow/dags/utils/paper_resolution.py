@@ -51,14 +51,14 @@ PRIMARY_PAPER_RELATIONS = {
     "dcite:Describes",
 }
 
-# Papers a dandiset links that are not its own paper. Every citation of a
-# primary paper is read as a candidate reuse of the dataset, so a background
-# review linked as a primary paper pulls in hundreds of unrelated papers.
-# dandiset -> {doi: reason}.
 # doi_source of a paper a reviewer confirmed in the review tab
 # (primary_paper_candidates.review_call = 'primary').
 REVIEW_TAB_SOURCE = "primary_paper_review"
 
+# Papers a dandiset links that are not its own paper. Every citation of a
+# primary paper is read as a candidate reuse of the dataset, so a background
+# review linked as a primary paper pulls in hundreds of unrelated papers.
+# dandiset -> {doi: reason}.
 EXCLUDED_PRIMARY_PAPERS: Dict[str, Dict[str, str]] = {
     "000336": {
         "10.1016/j.tins.2012.11.006": "background review (Larkum 2013), linked as Describes",

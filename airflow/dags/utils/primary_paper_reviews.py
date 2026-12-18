@@ -34,7 +34,6 @@ DANDI resolver (phase 2b). Taking one off again is ``unmap_papers``.
 
 from __future__ import annotations
 
-import json
 import logging
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
@@ -185,6 +184,8 @@ def _status_from_calls(calls: Iterable[str]) -> str:
 # background reviews and another dataset's data paper that DANDI metadata
 # linked. Loaded as not_primary calls so the search never proposes them.
 EXCLUSION_REVIEWER = "D3 exclusion list (paper_resolution.EXCLUDED_PRIMARY_PAPERS)"
+# found_by of a candidate loaded from a known list rather than found by a search.
+KNOWN_CALL_LINKAGES = (FOUND_BY_FIND_REUSE_REVIEW, FOUND_BY_EXCLUSION_LIST)
 
 
 def _exclusion_calls() -> Dict[str, Dict[str, tuple]]:
@@ -213,10 +214,17 @@ def seed_find_reuse_review(cursor, source: str = "DANDI") -> Dict[str, int]:
 def _seed_calls(cursor, source: str, calls_by_dataset: Dict[str, Dict[str, tuple]], reviewer: str,
                 found_by: str) -> Dict[str, int]:
     """
-    Load known calls as reviewed candidates. Idempotent. A review row that
-    exists is left alone, and a candidate that already has a call keeps it, so
-    a person's later call is never overwritten; a candidate the search found
-    but nobody has called yet takes the known call.
+    Load known calls as reviewed candidates. Idempotent.
+
+    A candidate takes a known call once: when this loads it for the first
+    time, or when the search had found it and nobody has called it yet. A
+    candidate already loaded from this list (``found_by`` says so) is left
+    alone, so a call a person changed or cleared in the review tab is not put
+    back by the next weekly run.
+
+    A review row that exists keeps its search fields. When a call is set on
+    one of its candidates, its status follows the calls, as it does after a
+    call in the review tab.
     """
     reviews = candidates = 0
     for dataset_id, calls in calls_by_dataset.items():
@@ -229,7 +237,15 @@ def _seed_calls(cursor, source: str, calls_by_dataset: Dict[str, Dict[str, tuple
             """,
             (source, dataset_id, status, reviewer),
         )
-        reviews += cursor.rowcount or 0
+        created = cursor.rowcount or 0
+        reviews += created
+        # The lock the review tab takes before it writes a call.
+        cursor.execute(
+            f"SELECT status FROM {REVIEWS_TABLE} WHERE source = %s AND dataset_id = %s FOR UPDATE",
+            (source, dataset_id),
+        )
+        current_status = cursor.fetchone()[0]
+        changed = 0
         for doi, (call, note) in calls.items():
             cursor.execute(
                 f"""
@@ -242,13 +258,41 @@ def _seed_calls(cursor, source: str, calls_by_dataset: Dict[str, Dict[str, tuple
                     found_by = ARRAY(SELECT DISTINCT unnest({CANDIDATES_TABLE}.found_by || EXCLUDED.found_by)),
                     evidence = {CANDIDATES_TABLE}.evidence || EXCLUDED.evidence, updated_at = now()
                 WHERE {CANDIDATES_TABLE}.review_call IS NULL
+                  AND NOT (%s = ANY({CANDIDATES_TABLE}.found_by))
                 """,
                 (source, dataset_id, doi, [found_by],
                  Json({found_by: {"call": call, "reviewer": reviewer}}), call, reviewer,
-                 note or None),
+                 note or None, found_by),
             )
-            candidates += cursor.rowcount or 0
+            changed += cursor.rowcount or 0
+        candidates += changed
+        if changed and not created:
+            _follow_calls(cursor, source, dataset_id, current_status, reviewer)
     return {"reviews": reviews, "candidates": candidates}
+
+
+def _follow_calls(cursor, source: str, dataset_id: str, current_status: str, reviewer: str) -> None:
+    """
+    Set an existing review's status from the calls on its papers, after known
+    calls were loaded onto them. The reviewer and date are filled in only when
+    nobody is named yet.
+    """
+    cursor.execute(
+        f"SELECT review_call FROM {CANDIDATES_TABLE} WHERE source = %s AND dataset_id = %s",
+        (source, dataset_id),
+    )
+    status = _status_after_search([r[0] for r in cursor.fetchall()], current_status, current_status)
+    if status == current_status:
+        return
+    cursor.execute(
+        f"""
+        UPDATE {REVIEWS_TABLE}
+        SET status = %s, reviewed_by = COALESCE(reviewed_by, %s), reviewed_at = COALESCE(reviewed_at, now()),
+            updated_at = now()
+        WHERE source = %s AND dataset_id = %s
+        """,
+        (status, reviewer, source, dataset_id),
+    )
 
 
 def select_datasets(
@@ -339,8 +383,10 @@ def save_proposal(
     """
     Write one dataset's search result. Candidates a person already called are
     kept as they are (their search metadata is refreshed); unreviewed
-    candidates from an earlier search are replaced. A failed search does not
-    touch the candidates or a person's status.
+    candidates from an earlier search are replaced, except one loaded from a
+    known list (``KNOWN_CALL_LINKAGES``) whose call a person cleared: it stays,
+    uncalled, so the weekly load does not bring its call back. A failed search
+    does not touch the candidates or a person's status.
 
     A person's calls decide the status, as in the review tab
     (``_status_after_search``): the dataset goes back to waiting only when
@@ -375,8 +421,9 @@ def save_proposal(
         return
 
     cursor.execute(
-        f"DELETE FROM {CANDIDATES_TABLE} WHERE source = %s AND dataset_id = %s AND review_call IS NULL",
-        (source, dataset_id),
+        f"""DELETE FROM {CANDIDATES_TABLE}
+            WHERE source = %s AND dataset_id = %s AND review_call IS NULL AND NOT (found_by && %s)""",
+        (source, dataset_id, list(KNOWN_CALL_LINKAGES)),
     )
     # Called candidates stay, but the model's verdict on them is this search's or none.
     cursor.execute(
@@ -403,7 +450,10 @@ def save_proposal(
                 llm_verdict = EXCLUDED.llm_verdict, llm_note = EXCLUDED.llm_note,
                 is_llm_choice = EXCLUDED.is_llm_choice, updated_at = now()
             """,
-            (source, dataset_id, cand["doi"], cand.get("title"), Json(cand.get("authors") or None),
+            # SQL NULL, not JSON null, when the search has no authors: COALESCE
+            # then keeps the authors an earlier search saved.
+            (source, dataset_id, cand["doi"], cand.get("title"),
+             Json(cand["authors"]) if cand.get("authors") else None,
              cand.get("year"), cand.get("venue"), cand.get("type"), cand.get("abstract"),
              list(cand["found_by"]), Json(cand.get("evidence") or {}), cand.get("llm_verdict"),
              cand.get("llm_note"), bool(cand.get("is_llm_choice"))),
@@ -412,7 +462,11 @@ def save_proposal(
         f"SELECT review_call FROM {CANDIDATES_TABLE} WHERE source = %s AND dataset_id = %s",
         (source, dataset_id),
     )
-    status = _status_after_search([r[0] for r in cursor.fetchall()], status, previous_status)
+    calls = [r[0] for r in cursor.fetchall()]
+    status = _status_after_search(calls, status, previous_status)
+    if status == STATUS_NO_CANDIDATES and calls:
+        # The search found nothing, but a kept paper is still waiting for a call.
+        status = STATUS_NONE_CHOSEN
     cursor.execute(
         f"""
         INSERT INTO {REVIEWS_TABLE}
