@@ -1,4 +1,4 @@
-import { reviewerName } from './reviewers';
+import { isImportedReviewer, reviewerName } from './reviewers';
 
 describe('reviewerName', () => {
   it("shows find_reuse's review as bendichter, keeping the source", () => {
@@ -19,5 +19,15 @@ describe('reviewerName', () => {
 
   it('is null when nobody called it', () => {
     expect(reviewerName(null)).toBeNull();
+  });
+});
+
+describe('isImportedReviewer', () => {
+  it("is true only for find_reuse's imported review", () => {
+    expect(isImportedReviewer('find_reuse review (e9989ab)')).toBe(true);
+    expect(isImportedReviewer('  find_reuse review (abc1234) ')).toBe(true);
+    expect(isImportedReviewer('NathanielRose')).toBe(false);
+    expect(isImportedReviewer('D3 exclusion list (paper_resolution.EXCLUDED_PRIMARY_PAPERS)')).toBe(false);
+    expect(isImportedReviewer(null)).toBe(false);
   });
 });

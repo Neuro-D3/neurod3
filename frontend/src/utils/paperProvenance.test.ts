@@ -90,6 +90,33 @@ describe('paperProvenance', () => {
     expect(paperProvenance('find_reuse_review', { review_call: 'primary' }).text).toBe(base);
   });
 
+  it('an imported paper a reviewer here confirmed again names both, and keeps its chip', () => {
+    const base = "Confirmed by bendichter in find_reuse's review and imported from it";
+    const p = paperProvenance('find_reuse_review', {
+      review_call: 'primary',
+      reviewed_by: 'NathanielRose',
+      reviewed_at: '2026-12-18T09:00:00+00:00',
+      found_by: ['find_reuse_review'],
+    });
+    expect(p.text).toBe(`${base}; confirmed again by NathanielRose on 18 Dec 2026`);
+    expect(p.chip).toBe('Imported review');
+    expect(p.origin).toBe('imported_review');
+    expect(p.aiFound).toBe(false);
+    // Without a date, and from an API that does not send the call.
+    expect(paperProvenance('find_reuse_review', { review_call: 'primary', reviewed_by: 'nate' }).text).toBe(
+      `${base}; confirmed again by nate`,
+    );
+    expect(paperProvenance('find_reuse_review', { reviewed_by: 'nate' }).text).toBe(`${base}; confirmed again by nate`);
+    // The imported call itself is not a second confirmation.
+    expect(
+      paperProvenance('find_reuse_review', { review_call: 'primary', reviewed_by: 'find_reuse review (e9989ab)', reviewed_at: '2026-12-14T00:00:00+00:00' }).text,
+    ).toBe(base);
+    // A paper overruled here says it is leaving, not who confirmed it.
+    expect(paperProvenance('find_reuse_review', { review_call: 'not_primary', reviewed_by: 'nate' }).text).toBe(
+      `${base}. No longer called primary: it comes off this page at the next daily update`,
+    );
+  });
+
   it("find_reuse's reviewed papers are an imported review with no AI claim", () => {
     // B7: these used to carry the AI-found chip; most were not model picks.
     const p = paperProvenance('find_reuse_review');
