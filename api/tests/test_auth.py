@@ -4,6 +4,8 @@ and nonce checks, and the redirect back to the frontend. GitHub itself is
 never called: github_login_for_code is replaced.
 """
 
+import http.client
+import urllib.error
 import urllib.parse
 
 import pytest
@@ -54,6 +56,21 @@ def test_sign_verify_round_trip_and_tampering():
     forged = A._b64(b'{"exp":99999999999,"k":"session","u":"mallory"}')
     assert A.verify(f"{forged}.{mac}", SECRET, kind="session") is None
     assert A.verify("garbage", SECRET, kind="session") is None
+
+
+@pytest.mark.parametrize("token", [
+    "t\u00e9st.c2ln",          # a non-ASCII character in the body
+    "dGVzdA.s\u00efg",         # or in the signature
+    "\u65e5\u672c.\u8a9e",     # nothing ASCII at all
+    "dGVzdA.!!!!",             # not base64
+])
+def test_a_token_that_is_not_ours_is_refused_not_an_error(token):
+    assert A.verify(token, SECRET, kind="session") is None
+
+
+def test_a_non_ascii_bearer_token_is_401(client):
+    r = client.get("/api/auth/me", headers={"Authorization": "Bearer t\u00e9st.c2ln".encode("latin-1")})
+    assert r.status_code == 401
 
 
 @pytest.mark.parametrize("path,expected", [
@@ -126,6 +143,40 @@ def test_callback_refuses_user_not_on_list(client, monkeypatch):
     r = client.get("/api/auth/github/callback", params={"code": "c", "state": state}, follow_redirects=False)
     _, frag = _fragment(r.headers["location"])
     assert frag == {"auth_error": "not_allowed", "login": "stranger"}
+
+
+@pytest.mark.parametrize("failure", [
+    TimeoutError("The read operation timed out"),       # GitHub stalls while we read its answer
+    ConnectionResetError(104, "Connection reset by peer"),
+    http.client.IncompleteRead(b"{"),
+    http.client.RemoteDisconnected("Remote end closed connection without response"),
+    urllib.error.URLError("no route"),
+    ValueError("GitHub gave no token (bad_verification_code)"),
+])
+def test_callback_sends_the_browser_back_when_github_fails(client, monkeypatch, failure):
+    state, nonce = _login(client)
+
+    def fail(code, s):
+        raise failure
+
+    monkeypatch.setattr(A, "github_login_for_code", fail)
+    client.cookies.set(A.NONCE_COOKIE, nonce, path="/api/auth")
+    r = client.get("/api/auth/github/callback", params={"code": "c", "state": state}, follow_redirects=False)
+    assert r.status_code == 302
+    where, frag = _fragment(r.headers["location"])
+    assert where == "https://app.example.org/paper-mapping?tab=review"
+    assert frag == {"auth_error": "github_failed"}
+
+
+def test_sign_in_is_off_without_a_secret(client, env):
+    """No built-in secret: with AUTH_SECRET unset nothing is signed, whatever else is set."""
+    env.delenv("AUTH_SECRET")
+    env.setenv("AUTH_DEV_LOGIN_USER", "naterose")
+    assert client.get("/api/auth/config").json() == {"github": False, "dev_login": False}
+    assert client.post("/api/auth/dev-login").status_code == 404
+    assert client.get("/api/auth/github/login", follow_redirects=False).status_code == 503
+    forged = A.make_session_token("naterose", "local-development-only")
+    assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {forged}"}).status_code == 503
 
 
 def test_callback_needs_matching_nonce(client, monkeypatch):

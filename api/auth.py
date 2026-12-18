@@ -19,7 +19,8 @@ login against the current allowlist, so removing someone takes effect at once.
 
 Settings (environment):
   GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET   the GitHub OAuth app
-  AUTH_SECRET                              signs states and session tokens
+  AUTH_SECRET                              signs states and session tokens;
+                                           sign-in is off while it is unset
   REVIEW_ALLOWED_GITHUB_USERS              comma-separated GitHub logins
   API_PUBLIC_URL                           this API's public base URL (callback)
   FRONTEND_URL                             where to send the browser afterwards
@@ -33,12 +34,12 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import http.client
 import json
 import logging
 import os
 import secrets
 import time
-import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
@@ -122,8 +123,9 @@ def verify(token: str, secret: str, *, kind: str, now: Optional[float] = None) -
     if not token or not secret or token.count(".") != 1:
         return None
     body, mac = token.split(".")
-    expected = hmac.new(secret.encode("utf-8"), body.encode("ascii"), hashlib.sha256).digest()
     try:
+        # Inside the try: a token with a non-ASCII character is not ours, not a server error.
+        expected = hmac.new(secret.encode("utf-8"), body.encode("ascii"), hashlib.sha256).digest()
         if not hmac.compare_digest(_unb64(mac), expected):
             return None
         payload = json.loads(_unb64(body))
@@ -272,7 +274,9 @@ def github_callback(request: Request, code: Optional[str] = None, state: Optiona
         return _to_frontend(s, return_to, {"auth_error": "invalid_state"})
     try:
         login = github_login_for_code(code, s)
-    except (urllib.error.URLError, ValueError, json.JSONDecodeError) as e:
+    except (OSError, http.client.HTTPException, ValueError) as e:
+        # OSError covers urllib's URLError and a timeout or reset while the
+        # answer is being read; ValueError covers a body that is not JSON.
         logger.warning("GitHub sign-in failed: %s", e)
         return _to_frontend(s, return_to, {"auth_error": "github_failed"})
     if login.lower() not in s.allowed:

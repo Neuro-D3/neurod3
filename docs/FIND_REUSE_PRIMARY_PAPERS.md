@@ -271,6 +271,7 @@ API settings: `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `AUTH_SECRET`,
 `REVIEW_ALLOWED_GITHUB_USERS`, `API_PUBLIC_URL` (for the callback URL),
 `FRONTEND_URL`. Locally they come from `.env` (see `.env.example`);
 `AUTH_DEV_LOGIN_USER` adds a no-GitHub sign-in for local work only.
+`AUTH_SECRET` has no default: sign-in is off until it is set.
 
 A GitHub OAuth app allows one callback URL, so local and staging each need
 their own app. Callback: `<API_PUBLIC_URL>/api/auth/github/callback`.
