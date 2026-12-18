@@ -13,10 +13,15 @@ export interface ReviewerName {
 
 const FIND_REUSE_REVIEWER = 'bendichter';
 
+/** Whether a stored reviewer value is find_reuse's imported review, not a login from the review tab. */
+export function isImportedReviewer(value?: string | null): boolean {
+  return (value || '').trim().startsWith('find_reuse review');
+}
+
 export function reviewerName(value?: string | null): ReviewerName | null {
   const v = (value || '').trim();
   if (!v) return null;
-  if (v.startsWith('find_reuse review')) {
+  if (isImportedReviewer(v)) {
     return { name: FIND_REUSE_REVIEWER, url: `https://github.com/${FIND_REUSE_REVIEWER}`, detail: `Called in ${v}` };
   }
   if (v.startsWith('D3 exclusion list')) {

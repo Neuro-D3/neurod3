@@ -171,6 +171,11 @@ Nothing becomes a primary paper here. Each dataset gets a row in
 person to call primary, not_primary or unsure. A paper called not_primary is
 never proposed again for that dataset. find_reuse's 163 reviews and the
 resolver's `EXCLUDED_PRIMARY_PAPERS` are loaded as calls on the first run.
+Each known call is loaded once. A call a reviewer later changes or clears is
+not put back by the next weekly run, and a cleared paper stays in the
+dataset's list, uncalled, across searches. When a known call lands on a paper
+the search had already found, the dataset's status follows it, as after a
+call in the tab.
 
 A dataset is searched again only if it changed in the archive, the last search
 failed, or `PROMPT_VERSION` was bumped; never once confirmed.
@@ -266,6 +271,7 @@ API settings: `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `AUTH_SECRET`,
 `REVIEW_ALLOWED_GITHUB_USERS`, `API_PUBLIC_URL` (for the callback URL),
 `FRONTEND_URL`. Locally they come from `.env` (see `.env.example`);
 `AUTH_DEV_LOGIN_USER` adds a no-GitHub sign-in for local work only.
+`AUTH_SECRET` has no default: sign-in is off until it is set.
 
 A GitHub OAuth app allows one callback URL, so local and staging each need
 their own app. Callback: `<API_PUBLIC_URL>/api/auth/github/callback`.

@@ -31,7 +31,14 @@ export class ReviewApiError extends Error {
   }
 }
 
+/**
+ * The token when the browser's storage refused it (blocked, or full): kept for
+ * this page only, so a sign-in still works until the tab is closed or reloaded.
+ */
+let memoryToken: string | null = null;
+
 export function getToken(): string | null {
+  if (memoryToken) return memoryToken;
   try {
     return window.localStorage.getItem(TOKEN_KEY);
   } catch {
@@ -40,11 +47,12 @@ export function getToken(): string | null {
 }
 
 export function setToken(token: string | null) {
+  memoryToken = null;
   try {
     if (token) window.localStorage.setItem(TOKEN_KEY, token);
     else window.localStorage.removeItem(TOKEN_KEY);
   } catch {
-    // Storage blocked: the token lives only as long as this page.
+    memoryToken = token;
   }
 }
 

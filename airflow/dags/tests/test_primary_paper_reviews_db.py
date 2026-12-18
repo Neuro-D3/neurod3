@@ -295,6 +295,8 @@ def test_known_calls_include_the_resolver_exclusions(cur):
                 "WHERE dataset_id = '000336' AND doi = '10.1038/s41597-023-02214-y'")
     found_by, reviewed_by = cur.fetchone()
     assert set(found_by) == {"author_title_search", "exclusion_list"} and reviewed_by == R.EXCLUSION_REVIEWER
+    # Every paper of the dataset is now refused, so it no longer waits as an AI pick.
+    assert _review(cur, "000336") == ("rejected", R.EXCLUSION_REVIEWER, None)
     # The next search clears the model's old verdict on the now-rejected paper.
     _save(cur, "000336", _result(cands=[{"doi": "10.1/new", "found_by": ["llm_memory"], "evidence": {},
                                          "is_llm_choice": True, "llm_verdict": "primary"}], choice="10.1/new"))
@@ -311,6 +313,98 @@ def test_a_person_s_call_beats_a_known_call(cur):
     R.seed_find_reuse_review(cur)
     cur.execute("SELECT review_call, reviewed_by FROM primary_paper_candidates WHERE dataset_id = '000028'")
     assert cur.fetchone() == ("primary", "nate")
+
+
+def _clear_call(cur, ds, doi):
+    """What the review tab writes when a reviewer clears the only call on a dataset."""
+    cur.execute(f"UPDATE {R.CANDIDATES_TABLE} SET review_call = NULL, reviewed_by = NULL, reviewed_at = NULL "
+                "WHERE source = 'DANDI' AND dataset_id = %s AND doi = %s", (ds, doi))
+    cur.execute(f"UPDATE {R.REVIEWS_TABLE} SET status = 'none_chosen', reviewed_by = NULL, reviewed_at = NULL "
+                "WHERE source = 'DANDI' AND dataset_id = %s", (ds,))
+
+
+def _calls(cur, ds):
+    cur.execute(f"SELECT lower(doi), review_call FROM {R.CANDIDATES_TABLE} WHERE dataset_id = %s ORDER BY 1", (ds,))
+    return cur.fetchall()
+
+
+def test_a_cleared_imported_call_is_not_put_back(cur):
+    R.seed_known_calls(cur)
+    assert _calls(cur, "000028") == [("10.1152/jn.00105.2020", "not_primary")]
+    _clear_call(cur, "000028", "10.1152/jn.00105.2020")
+
+    # The next weekly run loads the known calls again: the cleared one stays cleared.
+    assert R.seed_known_calls(cur) == {"reviews": 0, "candidates": 0}
+    assert _calls(cur, "000028") == [("10.1152/jn.00105.2020", None)]
+    assert _review(cur, "000028") == ("none_chosen", None, None)
+
+    # A search that finds nothing keeps the paper, uncalled, and does not say "no papers found".
+    _save(cur, "000028", _result(status="no_candidates", choice=None, cands=[]), updated="2026-02-01")
+    assert _calls(cur, "000028") == [("10.1152/jn.00105.2020", None)]
+    assert _review(cur, "000028") == ("none_chosen", None, None)
+    assert R.seed_known_calls(cur) == {"reviews": 0, "candidates": 0}
+    assert _calls(cur, "000028") == [("10.1152/jn.00105.2020", None)]
+
+    # A call a reviewer changed, rather than cleared, is also left alone.
+    cur.execute(f"UPDATE {R.CANDIDATES_TABLE} SET review_call = 'primary', reviewed_by = 'nate' "
+                "WHERE dataset_id = '000020'")
+    cur.execute(f"UPDATE {R.CANDIDATES_TABLE} SET review_call = NULL, reviewed_by = NULL WHERE dataset_id = '000020'")
+    R.seed_known_calls(cur)
+    assert _calls(cur, "000020") == [("10.1016/j.cell.2020.09.057", None)]
+
+
+def test_a_known_call_on_a_paper_the_search_found_sets_the_status(cur):
+    """The search ran before the known calls were loaded and proposed the very papers they cover."""
+    for ds, doi in (("000028", "10.1152/JN.00105.2020"), ("000020", "10.1016/j.cell.2020.09.057")):
+        _save(cur, ds, _result(choice=doi, cands=[{"doi": doi, "found_by": ["author_title_search"],
+                                                    "evidence": {"author_title_search": {}}, "is_llm_choice": True}]))
+        assert _review(cur, ds) == ("proposed", None, None)
+    # A dataset the search covered whose paper no known list mentions.
+    _save(cur, "000001", _result())
+
+    added = R.seed_find_reuse_review(cur)
+    assert added["reviews"] == len(REVIEW_CALLS) - 2
+
+    reviewer = "find_reuse review (e9989ab)"
+    assert _calls(cur, "000028") == [("10.1152/jn.00105.2020", "not_primary")]
+    assert _review(cur, "000028") == ("rejected", reviewer, None)
+    assert _calls(cur, "000020") == [("10.1016/j.cell.2020.09.057", "primary")]
+    assert _review(cur, "000020") == ("confirmed", reviewer, None)
+    assert [r["dataset_id"] for r in R.datasets_to_apply(cur, "DANDI")].count("000020") == 1
+    # The search's own fields stay, and so does a dataset no known call touches.
+    cur.execute(f"SELECT choice_doi, model FROM {R.REVIEWS_TABLE} WHERE dataset_id = '000020'")
+    assert cur.fetchone() == ("10.1016/j.cell.2020.09.057", "m/x")
+    assert _review(cur, "000001") == ("proposed", None, None)
+
+    # A second load changes nothing, and neither does a reviewer's name already there.
+    cur.execute(f"UPDATE {R.REVIEWS_TABLE} SET reviewed_by = 'nate' WHERE dataset_id = '000020'")
+    assert R.seed_find_reuse_review(cur) == {"reviews": 0, "candidates": 0}
+    assert _review(cur, "000020") == ("confirmed", "nate", None)
+
+
+def test_a_search_without_authors_keeps_the_saved_ones(cur):
+    _save(cur, "000001", _result())
+    _call(cur, "000001", "10.1/a", "primary")  # a called paper is kept across searches
+
+    def authors():
+        cur.execute(f"SELECT authors, authors IS NULL FROM {R.CANDIDATES_TABLE} "
+                    "WHERE dataset_id = '000001' AND doi = '10.1/a'")
+        return cur.fetchone()
+
+    assert authors() == (["X"], False)
+    for missing in ({}, {"authors": None}, {"authors": []}):
+        cand = {"doi": "10.1/a", "found_by": ["author_title_search"], "evidence": {}, "title": "A", **missing}
+        _save(cur, "000001", _result(cands=[cand]), updated="2026-02-01")
+        assert authors() == (["X"], False)
+    # A paper that never had authors holds SQL NULL, not JSON null.
+    cand = {"doi": "10.1/c", "found_by": ["llm_memory"], "evidence": {}}
+    _save(cur, "000001", _result(cands=[cand]), updated="2026-03-01")
+    cur.execute(f"SELECT authors IS NULL FROM {R.CANDIDATES_TABLE} WHERE dataset_id = '000001' AND doi = '10.1/c'")
+    assert cur.fetchone() == (True,)
+    # A search that does have authors still replaces them.
+    cand = {"doi": "10.1/a", "found_by": ["author_title_search"], "evidence": {}, "authors": ["Y", "Z"]}
+    _save(cur, "000001", _result(cands=[cand]), updated="2026-04-01")
+    assert authors() == (["Y", "Z"], False)
 
 
 def _call(cur, ds, doi, call, who="naterose"):

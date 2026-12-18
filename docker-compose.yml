@@ -275,10 +275,11 @@ services:
       # these in .env: a GitHub OAuth app whose callback is
       # http://localhost:8000/api/auth/github/callback, and the GitHub logins
       # allowed to review. AUTH_DEV_LOGIN_USER adds a no-GitHub sign-in as that
-      # login, for local work only.
+      # login, for local work only. AUTH_SECRET signs the sessions; it has no
+      # default, and sign-in stays off until .env sets it.
       - GITHUB_CLIENT_ID=${GITHUB_CLIENT_ID:-}
       - GITHUB_CLIENT_SECRET=${GITHUB_CLIENT_SECRET:-}
-      - AUTH_SECRET=${AUTH_SECRET:-local-development-only}
+      - AUTH_SECRET=${AUTH_SECRET:-}
       - REVIEW_ALLOWED_GITHUB_USERS=${REVIEW_ALLOWED_GITHUB_USERS:-}
       - AUTH_DEV_LOGIN_USER=${AUTH_DEV_LOGIN_USER:-}
       - API_PUBLIC_URL=http://localhost:8000

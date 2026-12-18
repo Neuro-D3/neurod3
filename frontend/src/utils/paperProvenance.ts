@@ -13,6 +13,7 @@
  * How it was found is `found_by`, which the API sends in `review_confirmation`
  * with who confirmed the paper and when.
  */
+import { isImportedReviewer } from './reviewers';
 
 export interface ReviewConfirmation {
   /** The candidate's call now: null once cleared. Absent from an older API. */
@@ -84,11 +85,15 @@ export function paperProvenance(
   if (src === 'find_reuse_review') {
     // The file confirms the paper until a reviewer here says otherwise; clearing a call changes nothing.
     const overruled = call === 'not_primary' || call === 'unsure';
+    // A reviewer here called it primary again: the file's confirmation stays, and theirs is added.
+    const who = !overruled && conf?.reviewed_by && !isImportedReviewer(conf.reviewed_by) ? conf.reviewed_by : null;
+    const when = who ? day(conf?.reviewed_at) : null;
+    const again = who ? `; confirmed again by ${who}${when ? ` on ${when}` : ''}` : '';
     return {
       origin: 'imported_review',
       aiFound: false,
       chip: ORIGIN_CHIP.imported_review,
-      text: `Confirmed by bendichter in find_reuse's review and imported from it${overruled ? `. ${LEAVING}` : ''}`,
+      text: `Confirmed by bendichter in find_reuse's review and imported from it${overruled ? `. ${LEAVING}` : again}`,
     };
   }
   if (src === 'primary_paper_review') {

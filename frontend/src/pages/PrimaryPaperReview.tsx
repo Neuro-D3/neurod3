@@ -4,6 +4,7 @@ import { Button, ButtonLink, Chip, Eyebrow, INPUT_CLASS, Note, Tag, TagTone, cx 
 import { doiUrl } from '../utils/doi';
 import { plural } from '../utils/reuseMetrics';
 import { reviewerName } from '../utils/reviewers';
+import { clampPage, rowKeyOpens, tabWrapTarget } from '../utils/reviewPage';
 import {
   addReviewPaper,
   AuthConfig,
@@ -376,6 +377,16 @@ function ReviewWorkspace({ login, onSignOut }: { login: string; onSignOut: () =>
   const onChanged = useCallback(() => setReloadKey((k) => k + 1), []);
   const pages = Math.max(1, Math.ceil((list?.total ?? 0) / PAGE_SIZE));
 
+  // A call can empty the page being shown (the last review of a filter's last
+  // page). Step back to the last page that still exists, or the list reads
+  // "Nothing here" with no pager while earlier pages have reviews.
+  const total = list?.total;
+  useEffect(() => {
+    if (total === undefined || listLoading) return;
+    const kept = clampPage(page, total, PAGE_SIZE);
+    if (kept !== page) setPage(kept);
+  }, [total, listLoading, page]);
+
   const archiveCount = (a: string) =>
     a === 'all' ? Object.values(archiveCounts).reduce((x, y) => x + y, 0) : archiveCounts[a] ?? 0;
   const SELECT_CLASS = cx(INPUT_CLASS, 'h-9 w-full min-w-0 text-[13px] md:h-8 md:w-auto');
@@ -526,6 +537,7 @@ function ReviewWorkspace({ login, onSignOut }: { login: string; onSignOut: () =>
 /** A panel that slides in from the right (full screen on a phone); Escape or the backdrop closes it. */
 function Drawer({ label, onClose, children }: { label: string; onClose: () => void; children: React.ReactNode }) {
   const closeRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
   // The page behind re-renders after every call and hands over a new onClose.
   // Keeping the latest one in a ref lets the set-up below run once per open:
   // focus goes to Close when the drawer opens and is never taken again, so
@@ -537,7 +549,20 @@ function Drawer({ label, onClose, children }: { label: string; onClose: () => vo
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
     closeRef.current?.focus();
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onCloseRef.current();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onCloseRef.current();
+        return;
+      }
+      // The dialog says it is modal, so Tab stays in it: from the last control
+      // to the first and back, never to the table and filters behind.
+      if (e.key !== 'Tab' || !dialogRef.current) return;
+      const to = tabWrapTarget(dialogRef.current, document.activeElement, e.shiftKey);
+      if (to) {
+        e.preventDefault();
+        to.focus();
+      }
+    };
     document.addEventListener('keydown', onKey);
     const overflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
@@ -548,7 +573,7 @@ function Drawer({ label, onClose, children }: { label: string; onClose: () => vo
     };
   }, []);
   return (
-    <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label={label}>
+    <div ref={dialogRef} tabIndex={-1} className="fixed inset-0 z-50 flex justify-end outline-none" role="dialog" aria-modal="true" aria-label={label}>
       <button type="button" aria-label="Close" tabIndex={-1} className="absolute inset-0 bg-navy/40" onClick={onClose} />
       <div className="relative flex h-full w-full max-w-[52rem] flex-col overflow-y-auto overscroll-contain bg-canvas shadow-card sm:border-l sm:border-line">
         <div className="sticky top-0 z-10 flex items-center justify-between border-b border-line bg-canvas/95 px-4 py-2 backdrop-blur">
@@ -609,7 +634,7 @@ function ReviewRow({
       tabIndex={0}
       aria-selected={active}
       onClick={onSelect}
-      onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), onSelect())}
+      onKeyDown={(e) => rowKeyOpens(e) && (e.preventDefault(), onSelect())}
       className={cx('cursor-pointer align-top hover:bg-panel focus:bg-panel focus:outline-none', active && 'bg-panel shadow-[inset_3px_0_0] shadow-accent')}
     >
       {showArchive ? <td className="whitespace-nowrap px-4 py-2.5 text-ink-2">{item.source}</td> : null}
