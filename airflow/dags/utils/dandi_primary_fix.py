@@ -28,7 +28,7 @@ deploy/gcp/staging/dandi-primary-fix.sh runs all of it.
 
 import argparse
 import json
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
 from utils.confirmed_primary_papers import CONFIRMED_PRIMARY_PAPERS
 from utils.paper_resolution import EXCLUDED_PRIMARY_PAPERS
@@ -94,37 +94,64 @@ def find_excluded_rows(cursor) -> List[Tuple[str, str, Dict[str, int]]]:
     return found
 
 
+def delete_pairs(cursor, pairs: Iterable[Tuple[str, str]]) -> Dict[Tuple[str, str], Dict[str, int]]:
+    """
+    Delete the mapping of each (dandiset, DOI) pair with its citation links
+    and their classifications. Returns the rows deleted per pair, by kind.
+    Leaves `papers` and dataset_status to reset_paper_counts.
+    """
+    out: Dict[Tuple[str, str], Dict[str, int]] = {}
+    for ds, doi in pairs:
+        counts = {kind: 0 for kind, _table, _col in _TABLES}
+        for kind, table, doi_col in _TABLES:
+            if _existing(cursor, table):
+                cursor.execute(f"DELETE FROM {table} WHERE dandi_id = %s AND lower({doi_col}) = %s;", (ds, doi.lower()))
+                counts[kind] = cursor.rowcount
+        out[(ds, doi)] = counts
+    return out
+
+
+def reset_paper_counts(cursor, dataset_ids: Iterable[str]) -> int:
+    """
+    Recount `papers` for these dandisets after their mappings changed and
+    refresh dataset_status. A dandiset left with no primary paper gets NULL,
+    so the next mapping run resolves it again. Returns how many were left
+    with none.
+    """
+    from utils.dataset_status import refresh_dataset_status
+
+    ids = sorted(set(dataset_ids))
+    if not ids or not _existing(cursor, "dandi_dataset"):
+        return 0
+    # NULL (not 0) for a dandiset left with none: 0 means "tried, no paper".
+    cursor.execute(
+        """
+        UPDATE dandi_dataset d
+        SET papers = NULLIF((SELECT count(*) FROM dandi_paper_map m WHERE m.dandi_id = d.dataset_id), 0)
+        WHERE d.dataset_id = ANY(%s);
+        """,
+        (ids,),
+    )
+    cursor.execute("SELECT count(*) FROM dandi_dataset WHERE dataset_id = ANY(%s) AND papers IS NULL;", (ids,))
+    left_with_none = cursor.fetchone()[0]
+    refresh_dataset_status(cursor, "DANDI")
+    return left_with_none
+
+
 def delete_excluded_rows(cursor) -> Dict[str, int]:
     """
     Delete the rows of every excluded (dandiset, DOI) pair, reset `papers` for
     dandisets left with no primary paper, and refresh dataset_status. Leaves
     the transaction to the caller.
     """
-    from utils.dataset_status import refresh_dataset_status
-
     deleted = {"mappings": 0, "citations": 0, "classifications": 0, "datasets_reset": 0}
     touched = set()
-    for ds, doi in _excluded_pairs():
-        for kind, table, doi_col in _TABLES:
-            if _existing(cursor, table):
-                cursor.execute(f"DELETE FROM {table} WHERE dandi_id = %s AND lower({doi_col}) = %s;", (ds, doi))
-                deleted[kind] += cursor.rowcount
-                if cursor.rowcount:
-                    touched.add(ds)
-    if touched and _existing(cursor, "dandi_dataset"):
-        # NULL (not 0) for a dandiset left with none: 0 means "tried, no paper".
-        cursor.execute(
-            """
-            UPDATE dandi_dataset d
-            SET papers = NULLIF((SELECT count(*) FROM dandi_paper_map m WHERE m.dandi_id = d.dataset_id), 0)
-            WHERE d.dataset_id = ANY(%s);
-            """,
-            (sorted(touched),),
-        )
-        cursor.execute("SELECT count(*) FROM dandi_dataset WHERE dataset_id = ANY(%s) AND papers IS NULL;",
-                       (sorted(touched),))
-        deleted["datasets_reset"] = cursor.fetchone()[0]
-        refresh_dataset_status(cursor, "DANDI")
+    for (ds, _doi), counts in delete_pairs(cursor, _excluded_pairs()).items():
+        for kind, n in counts.items():
+            deleted[kind] += n
+        if any(counts.values()):
+            touched.add(ds)
+    deleted["datasets_reset"] = reset_paper_counts(cursor, touched)
     return deleted
 
 

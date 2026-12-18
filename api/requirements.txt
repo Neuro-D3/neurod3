@@ -7,3 +7,4 @@ python-dotenv==1.2.1
 
 # Unit tests: `docker compose exec api python -m pytest /app/tests`
 pytest
+httpx  # fastapi.testclient

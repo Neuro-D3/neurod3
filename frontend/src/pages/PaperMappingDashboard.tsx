@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { Skeleton, Spinner } from '../components/Loading';
-import { Button, Eyebrow, INPUT_CLASS } from '../components/ui';
-import { formatDay } from '../utils/reuseMetrics';
+import { AiFoundMark, Button, Eyebrow, HoverCard, HoverRows, INPUT_CLASS, PaperOriginTag, Tab, Tabs, cx } from '../components/ui';
+import { paperProvenance } from '../utils/paperProvenance';
+import PrimaryPaperReview from './PrimaryPaperReview';
+import { formatDay, plural } from '../utils/reuseMetrics';
 import {
   ARCHIVE_SOURCES,
   datasetDetailPath,
@@ -70,6 +72,9 @@ function truncate(text?: string | null, max = 160): string {
 const PAGE_SIZE = 20;
 
 export default function PaperMappingDashboard() {
+  // ?tab=review opens the reviewer-only primary-paper review tab.
+  const [searchParams] = useSearchParams();
+  const tab = searchParams.get('tab') === 'review' ? 'review' : 'mapping';
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
   const [search, setSearch] = useState('');
   const [classificationBucketFilter, setClassificationBucketFilter] = useState<string | null>(null);
@@ -257,6 +262,25 @@ export default function PaperMappingDashboard() {
         </div>
       </section>
 
+      {/* Sub-tabs: the mapping itself, and the reviewer-only primary-paper review. */}
+      <div className="border-b border-line bg-surface">
+        <div className="mx-auto max-w-[1440px] px-4 sm:px-6 lg:px-8">
+          <Tabs label="Paper mapping views">
+            <Tab to="/paper-mapping" active={tab === 'mapping'}>
+              Mapping
+            </Tab>
+            <Tab to="/paper-mapping?tab=review" active={tab === 'review'}>
+              Primary paper review
+            </Tab>
+          </Tabs>
+        </div>
+      </div>
+
+      {tab === 'review' ? (
+        // The review page draws its own filter band and content width.
+        <PrimaryPaperReview />
+      ) : (
+      <>
       {/* Filter band */}
       <div className="border-b border-line bg-surface md:sticky md:top-[var(--masthead-h)] md:z-30">
         <div className="mx-auto flex max-w-[1440px] flex-wrap items-center gap-x-5 gap-y-2.5 px-4 py-2.5 sm:px-6 lg:px-8">
@@ -342,8 +366,7 @@ export default function PaperMappingDashboard() {
                   <div className="grid grid-cols-2 content-start gap-2">
                     <span className="font-medium text-ink">Papers and citations</span>
                     <span />
-                    <span>Primary papers</span>
-                    <span className="text-right">{formatNumber(entry.distinct_mapped_primary_papers)}</span>
+                    <PrimaryPapersRow entry={entry} />
                     <span>Citation edges</span>
                     <span className="text-right">{formatNumber(entry.citation_edges)}</span>
                     <span>Contexts</span>
@@ -624,8 +647,19 @@ export default function PaperMappingDashboard() {
 
                 <div className="flex min-h-0 flex-1 flex-col gap-6">
                   <section className="shrink-0">
-                    <h4 className="mb-3 text-xs font-bold uppercase tracking-[0.06em] text-muted">
-                      Primary Papers <span className="font-normal normal-case text-muted">({formatNumber(datasetDetail.primary_papers.length)})</span>
+                    <h4 className="mb-3 flex items-baseline gap-3 text-xs font-bold uppercase tracking-[0.06em] text-muted">
+                      <span>
+                        Primary Papers <span className="font-normal normal-case text-muted">({formatNumber(datasetDetail.primary_papers.length)})</span>
+                      </span>
+                      {datasetDetail.review_status ? (
+                        <Link
+                          to={`/paper-mapping?tab=review&archive=${encodeURIComponent(datasetDetail.dataset.source)}&status=all&dataset=${encodeURIComponent(datasetDetail.dataset.dataset_id)}`}
+                          className="ml-auto font-normal normal-case tracking-normal text-link hover:underline"
+                          title="Open this dataset in the primary paper review (reviewers sign in)"
+                        >
+                          Review: {datasetDetail.review_status.replace(/_/g, ' ')} →
+                        </Link>
+                      ) : null}
                     </h4>
                     {/* Own scroller, so a long list does not push Citing Papers out of view. */}
                     <div className="max-h-[20vh] space-y-3 overflow-y-auto overscroll-contain pr-1">
@@ -634,6 +668,11 @@ export default function PaperMappingDashboard() {
                           <div className="flex flex-wrap items-start justify-between gap-2">
                             <div>
                               <div className="font-medium text-ink">{paper.paper_title || paper.paper_doi}</div>
+                              {paperProvenance(paper.doi_source, paper.review_confirmation).chip && (
+                                <div className="mt-1">
+                                  <PaperOriginTag origin={paperProvenance(paper.doi_source, paper.review_confirmation)} />
+                                </div>
+                              )}
                               <div className="mt-1 font-mono text-xs text-muted">{paper.paper_doi}</div>
                             </div>
                             <span className="rounded bg-neither-tint px-2 py-1 text-xs font-bold text-neither-ink">
@@ -762,6 +801,8 @@ export default function PaperMappingDashboard() {
         </aside>
         ) : null}
       </div>
+      </>
+      )}
     </div>
   );
 }
@@ -858,10 +899,79 @@ function SummaryCard({ title, value, hint, loading = false }: { title: string; v
   );
 }
 
+/** Where a card note sends a reviewer: the review tab, filtered. */
+function reviewLink(source: string, status: string): string {
+  return `/paper-mapping?tab=review&archive=${encodeURIComponent(source)}&status=${status}`;
+}
+
+/** A short AI note beside a funnel row: the sparkle and a count, a link when it has somewhere to go. */
+function AiNote({ text, to, title }: { text: string; to?: string; title: string }) {
+  const body = (
+    <>
+      <AiFoundMark title={title} />
+      {text}
+    </>
+  );
+  const cls = 'inline-flex shrink-0 items-center gap-1 text-[12px] leading-none';
+  return to ? (
+    <Link to={to} title={title} className={cx(cls, 'text-primary hover:underline')}>
+      {body}
+    </Link>
+  ) : (
+    <span title={title} className={cx(cls, 'text-muted')}>
+      {body}
+    </span>
+  );
+}
+
+/** One funnel row: a dot, a label with its details on hover, an optional AI note, and the count. */
+function FunnelRow({
+  dot,
+  label,
+  details,
+  note,
+  value,
+  tone,
+}: {
+  dot?: string;
+  label: string;
+  details?: React.ReactNode;
+  note?: React.ReactNode;
+  value: React.ReactNode;
+  tone?: string;
+}) {
+  return (
+    <>
+      <span className={cx('flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1', tone)}>
+        {dot ? <span className={`inline-block h-2.5 w-2.5 shrink-0 rounded-full ${dot}`} aria-hidden="true" /> : null}
+        {details ? <HoverCard label={label}>{details}</HoverCard> : <span>{label}</span>}
+        {note}
+      </span>
+      <span className={cx('text-right', tone)}>{value}</span>
+    </>
+  );
+}
+
+// The four origins of a mapped primary paper (utils/paperProvenance; counted in api/main.py).
+const AI_RECOVERED = 'Found by our AI search, confirmed by admin';
+const IMPORTED_REVIEW = "Imported from find_reuse's review";
+const ADDED_BY_ADMIN = 'Added by admin';
+const ORIGIN_ORDER_HINT = 'One with several origins counts once, in the first line that applies.';
+const AI_HELP = 'Found by our weekly AI search and confirmed by admin; nothing else put them on the site';
+
+/** The colour of each origin in the funnel bar and its legend. */
+const ORIGIN_SWATCH = {
+  records: 'bg-reuse',
+  imported: 'bg-primary',
+  admin: 'bg-primary-soft',
+  ai: 'bg-reuse-soft',
+};
+
 /**
  * One archive's dataset funnel: ingested (junk removed) split into mapped /
- * no paper found / pending, with the junk count underneath. Shows nothing
- * until the DAGs have written dataset_status.
+ * no paper found / pending, then junk. Each row keeps one line; its breakdown
+ * (by origin, the AI review, junk reasons) is in a hover card. Shows only the
+ * dataset count until the DAGs have written dataset_status.
  */
 function DatasetFunnelRows({ entry }: { entry: PaperMappingSourceSummary }) {
   if (typeof entry.ingested_datasets !== 'number') {
@@ -878,9 +988,34 @@ function DatasetFunnelRows({ entry }: { entry: PaperMappingSourceSummary }) {
   const pending = entry.pending_datasets ?? 0;
   const pct = (n: number) => (ingested > 0 ? `${(100 * n) / ingested}%` : '0%');
   const share = (n: number) => (ingested > 0 ? ` (${Math.round((100 * n) / ingested)}%)` : '');
-  const junkReasons = Object.entries(entry.junk_reasons || {})
-    .map(([reason, n]) => `${reason.replace(/_/g, ' ').replace(/:/g, ': ')} ${formatNumber(n)}`)
-    .join(', ');
+  const withShare = (n: number) => (
+    <>
+      {formatNumber(n)}
+      <span className="text-muted">{share(n)}</span>
+    </>
+  );
+  const review = entry.ai_review;
+  const byAi = entry.datasets_recovered_by_ai ?? 0;
+  const imported = entry.datasets_imported_review ?? 0;
+  const byAdmin = entry.datasets_added_by_admin ?? 0;
+  const reviewed = byAi + imported + byAdmin;
+  // Archives the review has touched; elsewhere the hovers say the AI search hasn't run yet.
+  const searched = reviewed > 0 || (review ? review.waiting + review.searched_no_paper + review.confirmed_not_mapped > 0 : false);
+  const fromRecords = Math.max(0, mapped - reviewed);
+  const swatch = (cls: string) => <span className={`mr-1.5 inline-block h-2 w-3 rounded-sm align-middle ${cls}`} aria-hidden="true" />;
+  const originRows: Array<[React.ReactNode, React.ReactNode]> = [
+    [<>{swatch(ORIGIN_SWATCH.records)}From {entry.source}'s records</>, formatNumber(fromRecords)],
+  ];
+  // All four lines for an archive the review has touched, zeros included; elsewhere only the two that can apply.
+  if (searched || imported > 0) originRows.push([<>{swatch(ORIGIN_SWATCH.imported)}{IMPORTED_REVIEW}</>, formatNumber(imported)]);
+  if (searched || byAdmin > 0) originRows.push([<>{swatch(ORIGIN_SWATCH.admin)}{ADDED_BY_ADMIN}</>, formatNumber(byAdmin)]);
+  originRows.push([<>{swatch(ORIGIN_SWATCH.ai)}{AI_RECOVERED}</>, formatNumber(byAi)]);
+  const mappedParts = [
+    imported > 0 ? `${formatNumber(imported)} from an imported review` : '',
+    byAdmin > 0 ? `${formatNumber(byAdmin)} added by admin` : '',
+    byAi > 0 ? `${formatNumber(byAi)} found by AI` : '',
+  ].filter(Boolean);
+  const junk = Object.entries(entry.junk_reasons || {});
   return (
     <>
       <span className="font-medium text-ink">Ingested datasets</span>
@@ -888,48 +1023,146 @@ function DatasetFunnelRows({ entry }: { entry: PaperMappingSourceSummary }) {
       <div
         className="col-span-2 flex h-2 overflow-hidden rounded-full bg-line-2"
         role="img"
-        aria-label={`${formatNumber(mapped)} mapped, ${formatNumber(noPaper)} no paper found, ${formatNumber(pending)} pending`}
+        aria-label={`${formatNumber(mapped)} mapped${mappedParts.length ? ` (${mappedParts.join(', ')})` : ''}, ${formatNumber(noPaper)} no paper found, ${formatNumber(pending)} pending`}
       >
-        <div className="bg-reuse" style={{ width: pct(mapped) }} />
+        <div className={ORIGIN_SWATCH.records} style={{ width: pct(fromRecords) }} />
+        {/* Mapped through a review instead of the archive's records, one shade per origin. */}
+        <div className={ORIGIN_SWATCH.imported} style={{ width: pct(imported) }} title={`${formatNumber(imported)} imported from find_reuse's review`} />
+        <div className={ORIGIN_SWATCH.admin} style={{ width: pct(byAdmin) }} title={`${formatNumber(byAdmin)} added by admin`} />
+        <div className={ORIGIN_SWATCH.ai} style={{ width: pct(byAi) }} title={`${formatNumber(byAi)} found by our AI search and confirmed by admin`} />
         <div className="bg-bar" style={{ width: pct(noPaper) }} />
         <div className="bg-mention" style={{ width: pct(pending) }} />
       </div>
-      <span className="flex items-center gap-2">
-        <span className="inline-block h-2.5 w-2.5 rounded-full bg-reuse" aria-hidden="true" />
-        Mapped
-      </span>
-      <span className="text-right">
-        {formatNumber(mapped)}
-        <span className="text-muted">{share(mapped)}</span>
-      </span>
-      <span className="flex items-center gap-2">
-        <span className="inline-block h-2.5 w-2.5 rounded-full bg-bar" aria-hidden="true" />
-        No paper found
-      </span>
-      <span className="text-right">
-        {formatNumber(noPaper)}
-        <span className="text-muted">{share(noPaper)}</span>
-      </span>
-      <span className="flex items-center gap-2">
-        <span className="inline-block h-2.5 w-2.5 rounded-full bg-mention" aria-hidden="true" />
-        Pending
-      </span>
-      <span className="text-right">
-        {formatNumber(pending)}
-        <span className="text-muted">{share(pending)}</span>
-      </span>
-      {typeof entry.never_published_datasets === 'number' ? (
-        <>
-          <span className="pl-4 text-muted">of which never published (draft only)</span>
-          <span className="text-right text-muted">{formatNumber(entry.never_published_datasets)}</span>
-        </>
-      ) : null}
-      <span className="text-danger-ink" title={junkReasons || undefined}>
-        Junk excluded
-      </span>
-      <span className="text-right text-danger-ink">{formatNumber(entry.junk_datasets)}</span>
-      {junkReasons ? <span className="col-span-2 text-[11px] leading-snug text-muted">{junkReasons}</span> : null}
+      <FunnelRow
+        dot="bg-reuse"
+        label="Mapped"
+        value={withShare(mapped)}
+        details={
+          <>
+            <span className="mb-1.5 block font-medium text-ink">Datasets with a primary paper</span>
+            <HoverRows rows={originRows} />
+            {reviewed > 0 ? <span className="mt-1.5 block text-muted">{ORIGIN_ORDER_HINT}</span> : null}
+            {!searched ? <span className="mt-2 block text-muted">The weekly AI search covers DANDI only so far.</span> : null}
+          </>
+        }
+        // No link: the review tab has no list of exactly these (its Confirmed filter also holds imported and admin-added ones).
+        note={byAi > 0 ? <AiNote text={`${plural(byAi, 'dataset', 'datasets')} by AI`} title={AI_HELP} /> : null}
+      />
+      <FunnelRow
+        dot="bg-bar"
+        label="No paper found"
+        value={withShare(noPaper)}
+        details={
+          searched && review ? (
+            <>
+              <span className="mb-1.5 block font-medium text-ink">Where the AI search stands</span>
+              <HoverRows
+                rows={[
+                  ['AI found papers, needs review', formatNumber(review.waiting)],
+                  ...(review.confirmed_not_mapped > 0
+                    ? ([['Confirmed by admin, mapped on the next run', formatNumber(review.confirmed_not_mapped)]] as Array<[string, string]>)
+                    : []),
+                  ['AI searched, no primary paper', formatNumber(review.searched_no_paper)],
+                  ['Not searched by AI yet', formatNumber(review.not_searched)],
+                ]}
+              />
+            </>
+          ) : (
+            <>
+              <span className="mb-1.5 block font-medium text-ink">Mapping ran; the archive's records name no paper</span>
+              <HoverRows rows={[['Not searched by AI yet', formatNumber(review ? review.not_searched : noPaper)]]} />
+              <span className="mt-2 block text-muted">The weekly AI search covers DANDI only so far.</span>
+            </>
+          )
+        }
+        note={
+          review && review.waiting > 0 ? (
+            <AiNote
+              text={`${formatNumber(review.waiting)} to review →`}
+              to={reviewLink(entry.source, 'waiting')}
+              title="The AI search proposed a paper, or an admin marked it unsure; reviewers sign in to call it"
+            />
+          ) : null
+        }
+      />
+      <FunnelRow
+        dot="bg-mention"
+        label="Pending"
+        value={withShare(pending)}
+        details={
+          <>
+            <span className="block text-ink">Not mapped yet: the mapping DAG hasn't reached these.</span>
+            {typeof entry.never_published_datasets === 'number' ? (
+              <span className="mt-2 block">
+                <HoverRows rows={[['Never published (draft only)', formatNumber(entry.never_published_datasets)]]} />
+              </span>
+            ) : null}
+          </>
+        }
+      />
+      <FunnelRow
+        label="Junk excluded"
+        tone="text-danger-ink"
+        value={formatNumber(entry.junk_datasets)}
+        details={
+          <>
+            <span className="mb-1.5 block font-medium text-ink">Test, placeholder and empty uploads, hidden from the dataset list</span>
+            {junk.length ? (
+              <HoverRows rows={junk.map(([reason, n]) => [reason.replace(/_/g, ' ').replace(/:/g, ': '), formatNumber(n)])} />
+            ) : (
+              <span className="text-muted">None found in this archive.</span>
+            )}
+          </>
+        }
+      />
     </>
+  );
+}
+
+/** Primary papers: one row, with the split by origin and papers per dataset on hover. */
+function PrimaryPapersRow({ entry }: { entry: PaperMappingSourceSummary }) {
+  const byAi = entry.papers_recovered_by_ai ?? 0;
+  const imported = entry.papers_imported_review ?? 0;
+  const byAdmin = entry.papers_added_by_admin ?? 0;
+  const reviewed = byAi + imported + byAdmin;
+  const buckets = entry.papers_per_dataset || [];
+  const showOrigins = reviewed > 0 && typeof entry.papers_from_records === 'number';
+  // Shown only when a review put a paper on the site (showOrigins), and then all four lines, zeros included.
+  const originRows: Array<[React.ReactNode, React.ReactNode]> = [
+    [`From ${entry.source}'s records`, formatNumber(entry.papers_from_records)],
+    [IMPORTED_REVIEW, formatNumber(imported)],
+    [ADDED_BY_ADMIN, formatNumber(byAdmin)],
+    [AI_RECOVERED, formatNumber(byAi)],
+  ];
+  const details = (
+    <>
+      {showOrigins && (
+        <>
+          <span className="mb-1.5 block font-medium text-ink">Where the papers came from</span>
+          <HoverRows rows={originRows} />
+          <span className="mt-1.5 block text-muted">Each paper counted once; several datasets can share one. {ORIGIN_ORDER_HINT}</span>
+        </>
+      )}
+      {buckets.length > 0 && (
+        <>
+          <span className={cx('mb-1.5 block font-medium text-ink', showOrigins && 'mt-3')}>Papers per mapped dataset</span>
+          <HoverRows
+            rows={buckets.map((b) => [
+              b.papers === '3+' ? '3 or more papers' : plural(Number(b.papers), 'paper', 'papers'),
+              `${plural(b.datasets, 'dataset', 'datasets')}${byAi > 0 && b.recovered_by_ai > 0 ? ` (${formatNumber(b.recovered_by_ai)} by AI)` : ''}`,
+            ])}
+          />
+        </>
+      )}
+    </>
+  );
+  return (
+    <FunnelRow
+      label="Primary papers"
+      value={formatNumber(entry.distinct_mapped_primary_papers)}
+      details={showOrigins || buckets.length > 0 ? details : undefined}
+      note={byAi > 0 ? <AiNote text={`${plural(byAi, 'paper', 'papers')} by AI`} title={`${AI_HELP}. Counted once each: several datasets can share one paper.`} /> : null}
+    />
   );
 }
 

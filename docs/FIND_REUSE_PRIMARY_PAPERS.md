@@ -133,6 +133,226 @@ How it is wired in:
 
 Open questions:
 
-- Our own weekly LLM search with a review page (planned) would replace the
-  checked-in list with a table of review calls.
+- Our own weekly search with a review page (below) will replace the
+  checked-in list with a table of review calls (phase 2b).
 - Whether to add a description-DOI check like step 2 to our resolver.
+
+## Our weekly search (`primary_paper_search` DAG)
+
+The same question, asked the other way round: search for real papers first,
+then let the model choose among them, so it cannot invent a DOI. Code:
+`airflow/dags/primary_paper_search.py` (DAG), `utils/primary_paper_search.py`
+(search and choice), `utils/primary_paper_reviews.py` (tables).
+
+For each real dataset whose metadata names no paper (`dataset_status =
+'no_paper'`), Sundays 06:00 UTC, DANDI only by default (`archives` param):
+
+1. **Candidates**, each recorded with how it was found (`found_by`):
+   - `names_dataset_id`: Europe PMC full-text search for the dataset's URL or
+     ID next to the archive's name;
+   - `author_title_search`: OpenAlex search on the dataset title (a quoted paper
+     title in it, if any), once per lead author, limited to 6 years before to 2
+     years after the dataset was created;
+   - `llm_memory`: find_reuse's from-memory prompt. Kept only when the DOI
+     resolves to the title the model gave; otherwise that title is searched,
+     and dropped if not found.
+2. Each candidate is looked up in OpenAlex (title, authors, year, venue,
+   abstract); corrections, errata, retraction notices and peer-review items
+   are dropped. They are recognised by OpenAlex's type or by a notice's own
+   wording at the start of the title ("Author Correction:", "Correction to:",
+   "Erratum", "Decision letter:"). A first word alone is never enough: real
+   papers start with "Correction of motion artifacts" or "Decision-making".
+3. The model (`openai/gpt-5.6-luna`, reasoning `medium`) sees the dataset and
+   the candidates and returns a verdict per candidate (primary / related /
+   unrelated), its choice (or none), a 1-10 confidence and a reason.
+
+Nothing becomes a primary paper here. Each dataset gets a row in
+`primary_paper_reviews` and its candidates in `primary_paper_candidates`, for a
+person to call primary, not_primary or unsure. A paper called not_primary is
+never proposed again for that dataset. find_reuse's 163 reviews and the
+resolver's `EXCLUDED_PRIMARY_PAPERS` are loaded as calls on the first run.
+
+A dataset is searched again only if it changed in the archive, the last search
+failed, or `PROMPT_VERSION` was bumped; never once confirmed.
+
+"No papers found" (`no_candidates`) means every search answered and found
+nothing. When Europe PMC or OpenAlex does not answer (timeouts, 429s or 5xx
+until the retries run out, a dropped connection, an HTML error page, a
+rejected key), or the model does not answer the from-memory question, the
+dataset is saved as `error` ("Search failed", with the reason; `error_kind`
+`lookup_failed` for the two services) and searched again on the next run, and
+the model is not asked to choose from an incomplete list. A spent OpenAlex
+quota (`quota_exhausted`) also fails the batch, because the next dataset
+would hit it too. A 404 for one DOI, or a request the service refuses for
+good (400, 410, 414, 422), is an answer: that paper is skipped and the search
+goes on. Nothing gives up on a dataset whose search fails every week; it
+stays under "Search failed" until someone looks at the reason.
+
+A later search never undoes a person's review. The dataset's status follows the
+calls on its papers: confirmed with a primary call, unsure with an unsure call,
+and "no primary paper" stays as the reviewer left it. It goes back to waiting
+only when the search finds a paper nobody has called. The reviewer's name, date
+and note are kept either way.
+
+### Scored against find_reuse's review (2026-12-14)
+
+`python -m utils.primary_paper_eval` runs the search on the 163 reviewed
+datasets (nothing excluded, nothing written) and compares the choice with the
+reviewer's calls:
+
+| Outcome | Datasets |
+|---|---|
+| Chose a paper the reviewer confirmed | 72 |
+| Chose a different paper where the reviewer confirmed one | 5 |
+| Chose a paper the reviewer rejected | 4 |
+| Chose a paper the reviewer never saw (needs review) | 36 |
+| Chose none where the reviewer confirmed one | 8 |
+| Chose none where the reviewer confirmed none | 38 |
+
+- On the 86 datasets with a confirmed paper, our choice matched it on 72
+  (84%). find_reuse's from-memory picks were confirmed on 38 of 159 (24%).
+- Of the 5 "different paper" cases, 3 picked another version of the confirmed
+  paper (the published version of a confirmed preprint, or a repository copy),
+  1 picked a conference abstract of the same work, and 1 (000978) picked a
+  different paper.
+- The confirmed paper was among our candidates for 78 of the 86.
+- Linkage of the 72 matches (a paper can have several): named the dataset ID
+  50, author + title search 49, model's memory 39.
+- Confidence does not separate right from wrong: almost every choice is 9-10,
+  including the 4 known-wrong ones. Every proposal needs a person.
+- The model's answers can differ between runs on hard cases (000713 chose none
+  in one run and Siegle 2021, the paper for 000021, in another).
+- Cost $0.41 for the 163 datasets (about $0.0025 each); 21 minutes at 8 at a
+  time.
+
+## Reviewing the proposals (Paper Mapping → "Primary paper review")
+
+The review tab is a sub-tab of the Paper Mapping dashboard
+(`/paper-mapping?tab=review`). All of it sits behind GitHub sign-in: nothing
+is shown or fetched until the API accepts the reviewer.
+
+- **List:** datasets by status, with the model's pick, its confidence and how
+  the pick was found (the linkage). The statuses: AI pick (the model chose a
+  paper, nobody has called it), AI picked none (it found papers and chose
+  none), reviewer unsure, no papers found, confirmed, no primary paper and
+  search failed. "Needs review" adds up the first three. "Not primary
+  papers" lists instead every dataset with a paper someone called not
+  primary, whatever the dataset's status: the paper, who called it and when,
+  and whether it has been removed from the dataset page.
+- **Detail:** the dataset (people, date, description, DANDI link), the model's
+  reasoning, and every candidate with its title, authors, venue, DOI link,
+  linkage and the evidence behind it, the model's verdict and note, and the
+  abstract.
+- **Calls:** Primary (blue) / Not primary (red) / Unsure (amber) per paper,
+  with an optional note; clicking a call again clears it. "Add as primary"
+  takes a DOI the search missed. "None of these" calls every uncalled paper
+  not primary and closes the dataset as "no primary paper". It is refused
+  while a paper is called primary or unsure, and names the papers still
+  marked unsure: a dataset with an open question stays in the queue.
+- **Dataset status from the calls:** any paper called primary → confirmed;
+  else any unsure → unsure; every paper called not primary → no primary paper;
+  otherwise it stays as the search left it.
+
+### Sign-in
+
+GitHub OAuth, run by the API (`api/auth.py`, no extra packages). After GitHub
+sign-in the API checks the login against `REVIEW_ALLOWED_GITHUB_USERS` and
+sends the browser back with a signed 12-hour session token in the URL
+fragment; the frontend sends it as a bearer token. The allowlist is checked
+on every request, so removing a login takes effect at once. Reviewer
+endpoints: `/api/reviews/primary-papers/...` (`api/primary_paper_review.py`).
+
+API settings: `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `AUTH_SECRET`,
+`REVIEW_ALLOWED_GITHUB_USERS`, `API_PUBLIC_URL` (for the callback URL),
+`FRONTEND_URL`. Locally they come from `.env` (see `.env.example`);
+`AUTH_DEV_LOGIN_USER` adds a no-GitHub sign-in for local work only.
+
+A GitHub OAuth app allows one callback URL, so local and staging each need
+their own app. Callback: `<API_PUBLIC_URL>/api/auth/github/callback`.
+
+### What the site says about where a paper came from
+
+A mapped primary paper has one of four origins. The dataset page shows a chip
+for the last three, and the Paper Mapping card counts each on its own line:
+
+| Origin | How it is known | Chip |
+|---|---|---|
+| The archive's records | any other `doi_source` | none |
+| Imported review | `doi_source` `find_reuse_review`: confirmed in find_reuse's review file | Imported review |
+| Added by admin | `doi_source` `primary_paper_review`, and the candidate's `found_by` has none of our search's linkages: a DOI a reviewer typed in (`reviewer_added`), or a paper known only from find_reuse's review | Added by admin · reviewer |
+| Found by our AI search | `doi_source` `primary_paper_review`, and `found_by` has `names_dataset_id`, `author_title_search` or `llm_memory` | AI-found |
+
+Only the last is called AI-found. `doi_source` says a paper came through a
+review, not how it was found, so the AI claim is decided from `found_by`
+(API: `_primary_paper_origin` and `_attach_review_confirmations` in
+`api/main.py`; frontend: `utils/paperProvenance.ts`). find_reuse's papers
+carry no AI claim: of its 89 confirmed papers 38 were model picks, 42 came
+from its direct pathway and 9 were added by DOI, and the file does not say
+which is which.
+
+On the card, a dataset (or a paper mapped to several datasets) with more than
+one origin counts once, under the first of the four in the order above. So
+"by AI" means our search found it and nothing else put it on the site. The
+dataset page picks a paper's chip the same way when its versions (a preprint
+and its published version) have different origins.
+
+A paper that is still mapped but no longer called primary keeps its chip
+until the next `primary_paper_apply` run takes it off; its tooltip says it is
+leaving instead of who confirmed it.
+
+### From a confirmation to citations (`primary_paper_apply` DAG)
+
+The DANDI resolver (`utils/paper_resolution.py`) adds the papers a reviewer
+called primary in the tab (doi_source `primary_paper_review`), next to
+find_reuse's confirmed list. A not_primary or unsure call in the tab also
+overrides that list: only a paper called primary is on the site. The
+exclusion list still wins over both.
+
+The daily mapping run only maps new datasets, so `primary_paper_apply`
+(daily 07:00 UTC, paused at creation) finds confirmed datasets whose confirmed
+paper is not in `dandi_paper_map` yet, runs `dandi_paper_mapping` on exactly
+those, stamps `applied_at`, and then, with `classify` on, runs
+`paper_reuse_classification` on the same datasets (`max_edges_per_run`, 500
+by default).
+
+What gets stamped:
+
+- A dataset whose confirmed paper is now in the map, or whose paper the
+  resolver refuses for good (the exclusion list), is stamped and not retried;
+  confirming again retries it.
+- A dataset whose paper is still missing, for example because DANDI's API
+  failed during the mapping run, is left for the next daily run. After
+  `MAX_APPLY_ATTEMPTS` (5) runs in a row it is stamped anyway and logged as an
+  error; a new call on the dataset starts the count again.
+- The stamp is the time the run chose its datasets, not the time it finished,
+  so a paper confirmed while the run was mapping is applied by the next run.
+
+### Taking a paper off the site again
+
+A mapping run only adds papers, so the same DAG removes the ones the reviews
+no longer confirm, before it maps (`remove_unconfirmed`;
+`utils.primary_paper_reviews.papers_to_unmap` and `unmap_papers`):
+
+- **Which papers:** rows of `dandi_paper_map` whose doi_source is
+  `primary_paper_review` or `find_reuse_review`, on a dataset that has a
+  review row, that the resolver would no longer return. For a paper confirmed
+  in the tab that is any call other than primary, a cleared call included.
+  For a paper from find_reuse's list it is a not_primary or unsure call;
+  clearing the imported call changes nothing, because the list still confirms
+  it. A paper the archive's own metadata names is never removed here.
+- **What is deleted:** the mapping, its citation links and their reuse
+  labels (the delete order of `utils/dandi_primary_fix.py`). The candidate
+  row and its call stay, so the search never proposes the paper again.
+- **The record:** one row per removal in `primary_paper_removals`: the paper,
+  the call, who made it and when, when it was removed and by which run, and
+  how many citation links and labels went with it. The review tab shows
+  "Removed from the dataset page" on the paper.
+- **The dataset:** left with no paper, it goes back to unmapped (`papers`
+  NULL) and the mapping run that follows settles it as having none. Confirming
+  the paper again maps it again, and its citations are fetched and classified
+  afresh.
+- A paper confirmed again between `select` and `remove_unconfirmed` is left
+  alone.
+
+DANDI only for now: the other archives' resolvers don't read the review
+table.

@@ -2,6 +2,8 @@
  * API service for fetching neuroscience datasets from the backend.
  */
 
+import type { ReviewConfirmation } from '../utils/paperProvenance';
+
 function inferApiBaseUrl(): string {
   // Preferred: explicit env var (CI / custom deployments)
   const envUrl = process.env.REACT_APP_API_URL;
@@ -18,7 +20,7 @@ function inferApiBaseUrl(): string {
   return 'http://localhost:8000';
 }
 
-const API_BASE_URL = inferApiBaseUrl();
+export const API_BASE_URL = inferApiBaseUrl();
 
 /** The archives in the order every page lists them: filters, count tiles, intros and the footer. */
 export const ARCHIVE_SOURCES = ['DANDI', 'OpenNeuro', 'CRCNS', 'SPARC'] as const;
@@ -85,6 +87,23 @@ export interface PaperMappingSourceSummary extends DatasetFunnel {
   source: 'CRCNS' | 'DANDI' | 'OpenNeuro' | 'SPARC';
   datasets_with_mapped_papers: number;
   distinct_mapped_primary_papers: number;
+  /**
+   * Mapped datasets and distinct papers split by origin: the archive's records,
+   * find_reuse's imported review, added by admin, or found by our AI search
+   * and confirmed. One with several origins counts once, in that order.
+   */
+  datasets_from_records?: number | null;
+  datasets_imported_review?: number | null;
+  datasets_added_by_admin?: number | null;
+  datasets_recovered_by_ai?: number | null;
+  papers_from_records?: number | null;
+  papers_imported_review?: number | null;
+  papers_added_by_admin?: number | null;
+  papers_recovered_by_ai?: number | null;
+  /** Mapped datasets by how many primary papers they have ("1", "2", "3+"). */
+  papers_per_dataset?: Array<{ papers: string; datasets: number; recovered_by_ai: number }>;
+  /** Where the AI search stands for the archive's no-paper datasets; null without the review table. */
+  ai_review?: { waiting: number; searched_no_paper: number; confirmed_not_mapped: number; not_searched: number } | null;
   citation_edges: number;
   citations_with_contexts: number;
   classified_edges: number;
@@ -133,6 +152,8 @@ export interface PaperMappingPrimaryPaper {
   paper_doi: string;
   doi_source?: string | null;
   relation_type?: string | null;
+  /** How a paper that came through a review was found, who confirmed it and when (primary_paper_candidates). */
+  review_confirmation?: ReviewConfirmation | null;
   resolved_at?: string | null;
   run_id?: string | null;
   paper_title?: string | null;
@@ -209,6 +230,8 @@ export interface PaperMappingDatasetDetail {
   dataset: PaperMappingDatasetRow;
   primary_papers: PaperMappingPrimaryPaper[];
   citations: PaperMappingCitation[];
+  /** The primary-paper review's status, when the weekly search has looked at this dataset. */
+  review_status?: string | null;
 }
 
 export interface PaperMappingCitationsResponse {
@@ -234,6 +257,8 @@ export interface DatasetDetailPaper {
   paper_doi: string;
   doi_source?: string | null;
   relation_type?: string | null;
+  /** How a paper that came through a review was found, who confirmed it and when (primary_paper_candidates). */
+  review_confirmation?: ReviewConfirmation | null;
   paper_title?: string | null;
   authors?: string[] | null;
   openalex_id?: string | null;

@@ -1,4 +1,6 @@
 import type { DatasetDetailCitation, DatasetDetailPaper, DatasetToolPaper, WorkVersion } from '../services/api';
+import { ORIGIN_ORDER, paperProvenance } from './paperProvenance';
+import type { PaperProvenance } from './paperProvenance';
 
 /** The labels the dataset page lists papers under, in display order. */
 export type PaperLabel = 'PRIMARY' | 'REUSE' | 'MENTION';
@@ -41,6 +43,8 @@ export interface DatasetPaperItem {
   versions: WorkVersion[];
   /** The shown version is a preprint: no published version is known. */
   isPreprint: boolean;
+  /** Primary papers: where the paper came from (the archive's records, our AI search, an imported review, an admin). */
+  provenance?: PaperProvenance;
 }
 
 function rank(c: DatasetDetailCitation): number {
@@ -75,6 +79,14 @@ export function buildPaperList(
   const items = new Map<string, DatasetPaperItem>();
   groupBy(primaryPapers, (p) => workOf(p.work_key, p.paper_doi)).forEach((rows, key) => {
     const shown = rows.find((p) => p.paper_doi === p.work_doi) ?? rows[0];
+    // Versions can have different origins (a preprint from find_reuse's file,
+    // its published version from our search). The paper takes the first that
+    // applies in the card's order, so the page and the card agree: a version
+    // the archive's own records name makes the paper the records', and it is
+    // AI-found only when nothing else put any version on the site.
+    const provenance = rows
+      .map((p) => paperProvenance(p.doi_source, p.review_confirmation))
+      .reduce((a, b) => (ORIGIN_ORDER.indexOf(b.origin) < ORIGIN_ORDER.indexOf(a.origin) ? b : a));
     items.set(key, {
       doi: shown.paper_doi,
       label: 'PRIMARY',
@@ -87,6 +99,7 @@ export function buildPaperList(
       openalexId: shown.openalex_id ?? null,
       versions: shown.work_versions ?? [],
       isPreprint: shown.is_preprint ?? false,
+      provenance,
     });
   });
   const primaryDois = new Set(primaryPapers.map((p) => p.paper_doi));

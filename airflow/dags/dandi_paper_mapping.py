@@ -76,6 +76,7 @@ from utils.citation_status import (
 )
 from utils.titles import clean_title
 from utils.paper_author_ids import fill_missing_author_ids
+from utils.primary_paper_reviews import reviewed_paper_calls
 from utils.paper_resolution import (
     PaperResolutionResult,
     resolve_papers_for_dandiset,
@@ -672,6 +673,9 @@ def resolve_papers_for_dandi(**context) -> Dict[str, Any]:
                     json.dumps({"filtered_counts": filtered_counts}),
                 ),
             )
+            # A reviewer's calls from the review tab (primary_paper_candidates).
+            review_calls = reviewed_paper_calls(
+                cursor, "DANDI", [str(ds.get("dataset_id")) for ds in candidates])
         conn.commit()
 
     resolved_mappings: List[Dict[str, Any]] = []
@@ -716,6 +720,7 @@ def resolve_papers_for_dandi(**context) -> Dict[str, Any]:
                 min_interval_seconds=min_interval_seconds,
                 max_retries=max_retries,
                 backoff_seconds=backoff_seconds,
+                reviewed_calls=review_calls.get(str(ds_id)),
             )
 
             # Update global telemetry
@@ -1809,6 +1814,8 @@ def resolve_and_persist_batch(*, batch_index: int, dataset_ids: List[str], run_i
                     "updated_at": updated_at.isoformat() if updated_at else None,
                     "version": version,
                 }
+            # A reviewer's calls from the review tab (primary_paper_candidates).
+            review_calls = reviewed_paper_calls(cursor, "DANDI", dataset_ids)
 
     resolved_mappings: List[Dict[str, Any]] = []
     unresolved: List[Dict[str, Any]] = []
@@ -1852,6 +1859,7 @@ def resolve_and_persist_batch(*, batch_index: int, dataset_ids: List[str], run_i
                     min_interval_seconds=min_interval_seconds,
                     max_retries=max_retries,
                     backoff_seconds=backoff_seconds,
+                    reviewed_calls=review_calls.get(str(ds_id)),
                 )
 
             for k in telemetry.keys():

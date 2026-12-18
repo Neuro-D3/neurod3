@@ -68,7 +68,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=_DEFAULT_ORIGINS + _extra_origins,
     allow_credentials=True,
-    allow_methods=["GET", "OPTIONS"],
+    allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "Accept"],
 )
 
@@ -105,6 +105,15 @@ def get_db_connection():
         conn.close()
 
 
+# Reviewer-only routes: GitHub sign-in and the primary-paper review tab.
+import auth as _auth  # noqa: E402
+import primary_paper_review as _primary_paper_review  # noqa: E402
+
+_primary_paper_review.connect = get_db_connection
+app.include_router(_auth.router)
+app.include_router(_primary_paper_review.router)
+
+
 def _validate_paper_mapping_source(source: Optional[str]) -> Optional[str]:
     if source is None:
         return None
@@ -137,6 +146,66 @@ _TITLE_MARKUP_TAG = re.compile(
     re.IGNORECASE,
 )
 _PAPER_TITLE_KEYS: Tuple[str, ...] = ("paper_title", "primary_paper_title", "citing_paper_title", "title")
+
+
+# doi_source values of primary papers that reached the site through a review,
+# not the archive's own records: find_reuse's review file (Ben's team) and our
+# review tab. Everything else comes from the archive's metadata or a title
+# search.
+IMPORTED_REVIEW_SOURCE = "find_reuse_review"
+REVIEW_TAB_SOURCE = "primary_paper_review"
+REVIEWED_PRIMARY_SOURCES = {IMPORTED_REVIEW_SOURCE, REVIEW_TAB_SOURCE}
+
+# How our weekly search can find a paper (primary_paper_candidates.found_by).
+# A review-tab paper is "found by AI" only when it carries one of these: a DOI
+# a reviewer typed in (reviewer_added) or one known only from find_reuse's
+# review does not.
+AI_SEARCH_LINKAGES = ["names_dataset_id", "author_title_search", "llm_memory"]
+
+# Where a mapped primary paper came from, in the order a dataset or paper with
+# several origins is counted: the first that applies (_primary_paper_origin).
+ORIGIN_RECORDS, ORIGIN_IMPORTED, ORIGIN_ADMIN, ORIGIN_AI = 1, 2, 3, 4
+
+
+def _attach_review_confirmations(cursor, source: str, dataset_id: str, papers: List[Dict[str, Any]]) -> None:
+    """
+    Add `review_confirmation` ({review_call, reviewed_by, reviewed_at,
+    found_by}) to each primary paper that is a candidate in
+    primary_paper_candidates, so the page can say how the paper was found, who
+    confirmed it and when. `found_by` is what decides whether the page may
+    call the paper AI-found. `review_call` is the candidate's call now; the
+    reviewer and date are those of a primary call, and None when the paper is
+    no longer called primary (it leaves the site on the next apply run, and
+    the page says so instead of "confirmed"). No-op when the review table
+    doesn't exist.
+    """
+    if not papers or not any(p.get("doi_source") in REVIEWED_PRIMARY_SOURCES for p in papers):
+        return
+    cursor.execute("SELECT to_regclass('public.primary_paper_candidates') IS NOT NULL AS ok")
+    row = cursor.fetchone()
+    if not (row and (row["ok"] if isinstance(row, dict) else row[0])):
+        return
+    cursor.execute(
+        """
+        SELECT lower(doi) AS doi, review_call, reviewed_by, reviewed_at, found_by
+        FROM primary_paper_candidates
+        WHERE source = %s AND dataset_id = %s
+        """,
+        (source, dataset_id),
+    )
+    calls = {}
+    for r in cursor.fetchall():
+        r = dict(r)
+        confirmed = r.get("review_call") == "primary"
+        at = r.get("reviewed_at") if confirmed else None
+        calls[r["doi"]] = {"review_call": r.get("review_call"),
+                           "reviewed_by": r.get("reviewed_by") if confirmed else None,
+                           "reviewed_at": at.isoformat() if hasattr(at, "isoformat") else at,
+                           "found_by": list(r.get("found_by") or [])}
+    for p in papers:
+        conf = calls.get(str(p.get("paper_doi") or "").lower())
+        if conf:
+            p["review_confirmation"] = conf
 
 
 def _clean_title(title: Any) -> Any:
@@ -1655,6 +1724,7 @@ async def get_dataset_detail(source: str, dataset_id: str):
                         _clean_paper_titles([dict(r) for r in cursor.fetchall()]),
                         doi_key="paper_doi", work_key="work_key", date_key="publication_date",
                     )
+                    _attach_review_confirmations(cursor, source, dataset_id, primary_papers)
 
                     # What the site shows per primary paper: the works citing any
                     # version of it, so a paper citing both a preprint and its
@@ -1821,6 +1891,110 @@ def _tool_papers(cursor, source: str, dataset_id: str) -> List[Dict[str, Any]]:
     return _clean_paper_titles([dict(r) for r in cursor.fetchall()])
 
 
+def _primary_paper_origin(cursor, source: str, map_tbl: str, id_col: str) -> Dict[str, Any]:
+    """
+    Where an archive's primary papers came from, for the Paper Mapping card.
+
+    Each mapped (dataset, paper) row has one origin:
+
+      records           the archive's own records, or a title search
+      imported review   confirmed in find_reuse's review file (doi_source
+                        find_reuse_review). No AI claim: most of those papers
+                        were not model picks
+      added by admin    confirmed in our review tab (doi_source
+                        primary_paper_review) without our search having found
+                        it: a DOI a reviewer typed in, or a paper known only
+                        from find_reuse's review
+      AI search         confirmed in our review tab and found by our weekly
+                        search (found_by has one of AI_SEARCH_LINKAGES)
+
+    A dataset, or a paper mapped to several datasets, with rows of several
+    origins counts once, under the first of those four that applies. So "by
+    AI" means our search found it and nothing else put it on the site. DOIs
+    are compared lower-cased. Without primary_paper_candidates a review-tab
+    row cannot be shown to be AI-found and counts as added by admin.
+
+      datasets_from_records / datasets_imported_review /
+      datasets_added_by_admin / datasets_recovered_by_ai   split of mapped datasets
+      papers_from_records / papers_imported_review /
+      papers_added_by_admin / papers_recovered_by_ai       split of distinct papers
+      papers_per_dataset   [{papers: "1"|"2"|"3+", datasets, recovered_by_ai}]
+      ai_review            where the AI search stands for no-paper datasets:
+                           {waiting, searched_no_paper, confirmed_not_mapped,
+                            not_searched}; None without the review table or
+                           dataset_status
+    """
+    kinds = (("from_records", ORIGIN_RECORDS), ("imported_review", ORIGIN_IMPORTED),
+             ("added_by_admin", ORIGIN_ADMIN), ("recovered_by_ai", ORIGIN_AI))
+    out: Dict[str, Any] = {f"{unit}_{name}": None for unit in ("datasets", "papers") for name, _ in kinds}
+    out.update({"papers_per_dataset": [], "ai_review": None})
+    if not _relation_has_column(cursor, map_tbl, "doi_source"):
+        return out
+    has_candidates = _paper_mapping_relation_exists(cursor, "primary_paper_candidates")
+    candidates_join = (
+        "LEFT JOIN primary_paper_candidates c ON c.source = %(source)s "
+        f"AND c.dataset_id = m.{id_col}::text AND lower(c.doi) = lower(m.paper_doi)"
+    ) if has_candidates else ""
+    found_by = "c.found_by" if has_candidates else "NULL::text[]"
+    # One row per mapped (dataset, paper) with its origin; MIN() over a dataset
+    # or a paper then picks the first origin that applies.
+    mapped = f"""
+        mapped AS (
+            SELECT m.{id_col} AS ds, lower(m.paper_doi) AS doi,
+                   CASE WHEN m.doi_source = %(imported)s THEN {ORIGIN_IMPORTED}
+                        WHEN m.doi_source = %(review_tab)s
+                             THEN CASE WHEN {found_by} && %(ai_linkages)s::text[] THEN {ORIGIN_AI}
+                                       ELSE {ORIGIN_ADMIN} END
+                        ELSE {ORIGIN_RECORDS} END AS origin
+            FROM {map_tbl} m
+            {candidates_join}
+        )"""
+    params = {"source": source, "imported": IMPORTED_REVIEW_SOURCE, "review_tab": REVIEW_TAB_SOURCE,
+              "ai_linkages": AI_SEARCH_LINKAGES}
+    by_origin = ", ".join(f"COUNT(*) FILTER (WHERE origin = {code})::int AS {name}" for name, code in kinds)
+    cursor.execute(f"""
+        WITH {mapped},
+        d AS (SELECT ds, COUNT(DISTINCT doi) AS n, MIN(origin) AS origin FROM mapped GROUP BY 1)
+        SELECT CASE WHEN n >= 3 THEN '3+' ELSE n::text END AS papers,
+               COUNT(*)::int AS datasets, {by_origin}
+        FROM d GROUP BY 1 ORDER BY 1;
+    """, params)
+    buckets = [dict(r) for r in cursor.fetchall()]
+    out["papers_per_dataset"] = [{"papers": b["papers"], "datasets": b["datasets"],
+                                  "recovered_by_ai": b["recovered_by_ai"]} for b in buckets]
+    for name, _ in kinds:
+        out[f"datasets_{name}"] = sum(b[name] for b in buckets)
+    cursor.execute(f"""
+        WITH {mapped},
+        p AS (SELECT doi, MIN(origin) AS origin FROM mapped GROUP BY 1)
+        SELECT {by_origin} FROM p;
+    """, params)
+    row = dict(cursor.fetchone() or {})
+    for name, _ in kinds:
+        out[f"papers_{name}"] = row.get(name)
+
+    prefix = (_ARCHIVE_PAPER_TABLES.get(source) or (None,))[0]
+    ds_tbl = f"{prefix}_dataset" if prefix else None
+    if not (ds_tbl and _paper_mapping_relation_exists(cursor, ds_tbl)
+            and _relation_has_column(cursor, ds_tbl, "dataset_status")
+            and _paper_mapping_relation_exists(cursor, "primary_paper_reviews")):
+        return out
+    # Statuses a person still has to look at; the rest are settled.
+    cursor.execute(f"""
+        SELECT
+            COUNT(*) FILTER (WHERE r.status IN ('proposed', 'unsure', 'none_chosen'))::int AS waiting,
+            COUNT(*) FILTER (WHERE r.status IN ('rejected', 'no_candidates'))::int AS searched_no_paper,
+            COUNT(*) FILTER (WHERE r.status = 'confirmed')::int AS confirmed_not_mapped,
+            COUNT(*) FILTER (WHERE r.status IS NULL OR r.status = 'error')::int AS not_searched
+        FROM {ds_tbl} d
+        LEFT JOIN primary_paper_reviews r
+          ON r.source = %s AND r.dataset_id = d.dataset_id::text
+        WHERE d.dataset_status = 'no_paper';
+    """, (source,))
+    out["ai_review"] = dict(cursor.fetchone() or {})
+    return out
+
+
 def _dataset_funnel(cursor, source: str) -> Dict[str, Any]:
     """
     Where an archive's ingested datasets stand, from {prefix}_dataset.dataset_status
@@ -1890,11 +2064,12 @@ async def get_paper_mapping_summary(
                     cursor.execute(f"""
                         SELECT
                             COUNT(DISTINCT {id_col})::int AS datasets_with_mapped_papers,
-                            COUNT(DISTINCT paper_doi)::int AS distinct_mapped_primary_papers
+                            COUNT(DISTINCT lower(paper_doi))::int AS distinct_mapped_primary_papers
                         FROM {map_tbl};
                     """)
                     map_row = dict(cursor.fetchone() or {})
                     funnel_row = _dataset_funnel(cursor, src_label)
+                    origin_row = _primary_paper_origin(cursor, src_label, map_tbl, id_col)
 
                     ctx_expr = (
                         f"CASE WHEN jsonb_typeof(citation_contexts) = 'array' "
@@ -1918,7 +2093,7 @@ async def get_paper_mapping_summary(
                     cls_row = dict(cursor.fetchone() or {})
                     return {
                         "source": src_label,
-                        **map_row, **cit_row, **cls_row, **funnel_row,
+                        **map_row, **cit_row, **cls_row, **funnel_row, **origin_row,
                     }
 
                 # CRCNS and SPARC paper-mapping tables are optional (their
@@ -1965,7 +2140,7 @@ async def get_paper_mapping_summary(
                 if (not source or source == "SPARC") and sparc_tables_exist:
                     all_dois_parts.append("SELECT DISTINCT paper_doi FROM sparc_paper_map")
                 if all_dois_parts:
-                    cursor.execute(f"SELECT COUNT(DISTINCT paper_doi)::int AS n FROM ({' UNION ALL '.join(all_dois_parts)}) t;")
+                    cursor.execute(f"SELECT COUNT(DISTINCT lower(paper_doi))::int AS n FROM ({' UNION ALL '.join(all_dois_parts)}) t;")
                     distinct_papers = (cursor.fetchone() or {}).get("n", 0)
                 else:
                     distinct_papers = 0
@@ -2276,6 +2451,7 @@ async def get_paper_mapping_dataset_detail(source: str, dataset_id: str):
                 """
                 cursor.execute(primary_papers_query, [source, dataset_id, source, dataset_id, source, dataset_id])
                 primary_papers = _clean_paper_titles([dict(row) for row in cursor.fetchall()])
+                _attach_review_confirmations(cursor, source, dataset_id, primary_papers)
 
                 c_text_status = (
                     "p_citing.text_status AS citing_text_status,"
@@ -2336,10 +2512,21 @@ async def get_paper_mapping_dataset_detail(source: str, dataset_id: str):
                 cursor.execute(citations_query, [source, dataset_id])
                 citations = _clean_paper_titles([dict(row) for row in cursor.fetchall()])
 
+                # The primary-paper review status, when the weekly search has looked at it.
+                review_status = None
+                if _paper_mapping_relation_exists(cursor, "primary_paper_reviews"):
+                    cursor.execute(
+                        "SELECT status FROM primary_paper_reviews WHERE source = %s AND dataset_id = %s",
+                        (source, dataset_id),
+                    )
+                    row = cursor.fetchone()
+                    review_status = row["status"] if row else None
+
                 return {
                     "dataset": dict(dataset),
                     "primary_papers": primary_papers,
                     "citations": citations,
+                    "review_status": review_status,
                 }
     except HTTPException:
         raise

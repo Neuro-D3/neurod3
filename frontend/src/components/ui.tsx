@@ -468,3 +468,130 @@ export function ExternalIcon({ className }: { className?: string }) {
     </svg>
   );
 }
+
+/**
+ * Sparkle mark for a primary paper an AI proposed and a person confirmed. The
+ * tooltip (and screen-reader label) says who found it and who confirmed it.
+ */
+export function AiFoundMark({ title, className }: { title: string; className?: string }) {
+  return (
+    <span role="img" aria-label={title} title={title} className={cx('inline-flex shrink-0 text-[#ea6733]', className)}>
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <path d="M12 2l1.9 5.6L19.5 9.5l-5.6 1.9L12 17l-1.9-5.6L4.5 9.5l5.6-1.9z" />
+        <path d="M19 14l.9 2.6 2.6.9-2.6.9L19 21l-.9-2.6-2.6-.9 2.6-.9z" />
+      </svg>
+    </span>
+  );
+}
+
+/** "AI-found" chip: the sparkle plus a word, for a primary paper our AI search found and a person confirmed. */
+export function AiFoundTag({ title }: { title: string }) {
+  return (
+    <span
+      title={title}
+      className="inline-flex h-[22px] items-center gap-1 rounded border border-[#ea6733]/60 px-[6px] text-xs font-bold leading-none text-ink-2"
+    >
+      <AiFoundMark title={title} />
+      AI-found
+    </span>
+  );
+}
+
+/**
+ * The chip beside a primary paper that came through a review instead of the
+ * archive's records (utils/paperProvenance). Only a paper our AI search found
+ * gets the sparkle; an imported review or a paper an admin added gets a plain
+ * chip, with no AI claim. Nothing for a paper from the archive's records.
+ */
+export function PaperOriginTag({ origin }: { origin: { aiFound: boolean; chip: string | null; text: string } }) {
+  if (!origin.chip) return null;
+  if (origin.aiFound) return <AiFoundTag title={origin.text} />;
+  return (
+    <span
+      title={origin.text}
+      className="inline-flex h-[22px] items-center whitespace-nowrap rounded border border-line px-[6px] text-xs font-bold leading-none text-ink-2"
+    >
+      {origin.chip}
+    </span>
+  );
+}
+
+/**
+ * A label that shows a small card of details on hover, keyboard focus or tap.
+ * Escape or a tap elsewhere closes it. Use it to keep a summary row short.
+ */
+export function HoverCard({
+  label,
+  children,
+  className,
+  align = 'left',
+}: {
+  label: React.ReactNode;
+  children: React.ReactNode;
+  className?: string;
+  align?: 'left' | 'right';
+}) {
+  const [open, setOpen] = React.useState(false);
+  const ref = React.useRef<HTMLSpanElement>(null);
+  const id = React.useId();
+  React.useEffect(() => {
+    if (!open) return undefined;
+    const onDown = (e: PointerEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
+    document.addEventListener('pointerdown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+  return (
+    <span
+      ref={ref}
+      className={cx('relative inline-flex', className)}
+      onMouseEnter={() => setOpen(true)}
+      onMouseLeave={() => setOpen(false)}
+    >
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-describedby={open ? id : undefined}
+        // Opens on tap too (no hover on touch); Escape, a tap elsewhere or leaving closes it.
+        onClick={() => setOpen(true)}
+        onFocus={() => setOpen(true)}
+        onBlur={() => setOpen(false)}
+        className="cursor-help text-left underline decoration-line-rule decoration-dotted underline-offset-4"
+      >
+        {label}
+      </button>
+      {open && (
+        <span
+          id={id}
+          role="tooltip"
+          className={cx(
+            'absolute top-full z-30 mt-1.5 w-max max-w-[min(22rem,80vw)] rounded-md border border-line bg-surface p-3 text-[13px] font-normal leading-snug text-ink-2 shadow-pop',
+            align === 'right' ? 'right-0' : 'left-0',
+          )}
+        >
+          {children}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/** Label/value lines inside a HoverCard. */
+export function HoverRows({ rows }: { rows: Array<[React.ReactNode, React.ReactNode]> }) {
+  return (
+    <span className="grid grid-cols-[auto_auto] gap-x-6 gap-y-1">
+      {rows.map(([k, v], i) => (
+        <React.Fragment key={i}>
+          <span>{k}</span>
+          <span className="text-right tabular-nums">{v}</span>
+        </React.Fragment>
+      ))}
+    </span>
+  );
+}
