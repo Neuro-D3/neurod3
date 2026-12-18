@@ -185,6 +185,53 @@ terraform output -raw airflow_url    # https://<static-ip> — self-signed cert 
 
 ---
 
+## Review tab sign-in (GitHub)
+
+The Paper Mapping dashboard's **Primary paper review** tab is behind GitHub sign-in
+with a list of allowed logins (`api/auth.py`; design in
+`docs/FIND_REUSE_PRIMARY_PAPERS.md`). It is **off until `github_client_id` is set**:
+the tab then shows no sign-in button and every review endpoint answers 401.
+
+**Turn it on** (one apply):
+
+1. On the GitHub OAuth app's page, check that **Authorization callback URL** is exactly
+   `<api_url output>/api/auth/github/callback`, copy the **Client ID**, and press
+   **Generate a new client secret**.
+2. In `terraform.tfvars` (not committed) set all five:
+   ```hcl
+   github_client_id            = "<Client ID>"
+   github_client_secret        = "<the new client secret>"
+   review_allowed_github_users = "login1,login2"
+   api_public_url              = "<api_url output>"
+   frontend_public_url         = "https://neuro.datareuse.org"
+   ```
+3. `terraform apply`. Expect 7 to add (two secrets, their versions, two access
+   grants, one generated value) and 1 to change (the API service). The apply refuses
+   to run if the client ID is set and one of the other four is missing.
+4. Check: `curl <api_url output>/api/auth/config` answers `"github":true`, then sign
+   in on the review tab.
+
+- **`api_public_url` must be the address the site calls the API on** (the `api_url`
+  output; the frontend gets the same value as `REACT_APP_API_URL`). Sign-in sets a
+  cookie on that host and reads it back on the callback, so a second address for the
+  same service ends in "sign-in did not finish".
+- **`frontend_public_url` is where every reviewer lands after sign-in**, whichever
+  address they started on. A session belongs to one address, so use the one people
+  are given (`neuro.datareuse.org`). It must be in `allowed_origins`.
+- **Changing who can review:** edit `review_allowed_github_users` and apply. The API
+  checks the list on every request, so a removed login is locked out as soon as the
+  new revision is serving.
+- **Secrets:** the client secret lives in `d3-staging-github-client-secret`, the
+  session-signing secret (generated) in `d3-staging-review-auth-secret`. The API
+  reads the version Terraform wrote, so change the client secret in
+  `terraform.tfvars` and apply; a version added by hand is not picked up. The old
+  version is deleted last, after the API has moved to the new one. Replacing
+  `random_password.review_auth` signs everyone out.
+- **Never set `AUTH_DEV_LOGIN_USER` here.** It is a sign-in without GitHub, for
+  local work only.
+
+---
+
 ## Persistence (what survives a VM rebuild)
 
 | State | Location | Durable? |
