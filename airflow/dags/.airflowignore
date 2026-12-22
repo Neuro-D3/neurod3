@@ -21,8 +21,8 @@ output/**
 tests/
 tests/**
 
-# The benchmark folder's DAG is reuse_classification_benchmark_dag.py; its
-# answer-key builder and tests are not DAGs.
-reuse_classification_benchmark_test/build_*.py
-reuse_classification_benchmark_test/test_*.py
+# evals/ holds one folder per benchmark. In each, only the *_dag.py file is a
+# DAG; answer-key builders and tests are not.
+evals/**/build_*.py
+evals/**/test_*.py
 stack_integration_test/test_*.py

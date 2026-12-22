@@ -8,7 +8,7 @@ reuse_confirmation) and scores the labels against the reviewers' calls.
 
 Pair sets (``pair_set`` param):
   smoke  20 fixed pairs (10 confirmed reuse, 10 rejected). Default locally.
-  full   all 161 reviewed pairs. Default on staging, where
+  full   every reviewed pair in the key (648). Default on staging, where
          REUSE_BENCHMARK_PAIR_SET=full is set in the compose file.
 
 Metrics:
@@ -641,7 +641,7 @@ def _build_params() -> Dict[str, Any]:
     }
     if Param is not None:
         p["pair_set"] = Param(DEFAULT_PAIR_SET, type="string", enum=list(PAIR_SETS), title="Pair set",
-                              description="smoke = 20 fixed pairs; full = all 161 reviewed pairs. "
+                              description="smoke = 20 fixed pairs; full = every reviewed pair in the key. "
                                           "Default comes from REUSE_BENCHMARK_PAIR_SET (full on staging).")
         p["max_pairs"] = Param(0, type="integer", title="Max pairs", description="0 = the whole pair set.")
         p["dry_run"] = Param(False, type="boolean", title="Dry run",

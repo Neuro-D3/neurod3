@@ -441,7 +441,7 @@ mkdir -p airflow/output && mv airflow/dags/output/* airflow/output/ && rmdir air
 
 ### Benchmark (sanity test)
 
-`reuse_classification_benchmark_test` (in `airflow/dags/reuse_classification_benchmark_test/`) checks that the classifier still finds reuse. It runs the production fetcher, prompt and model over a fixed answer key of **648 (paper, dandiset) pairs that find_reuse's reviewers judged by hand** (built from find_reuse 049ed38), and compares the labels with their calls:
+`reuse_classification_benchmark_test` (in `airflow/dags/evals/reuse_classification/`; every benchmark has its own folder under `airflow/dags/evals/`) checks that the classifier still finds reuse. It runs the production fetcher, prompt and model over a fixed answer key of **648 (paper, dandiset) pairs that find_reuse's reviewers judged by hand** (built from find_reuse 049ed38), and compares the labels with their calls:
 
 - **451 confirmed reuse.** The share labelled REUSE is `reuse_recall`.
 - **197 rejected.** find_reuse's classifier called each of these REUSE and a reviewer disagreed, so they are hard cases. The share labelled REUSE is `false_reuse_rate`.
@@ -464,10 +464,10 @@ docker compose exec airflow-scheduler airflow dags trigger reuse_classification_
 The answer key (`benchmark_pairs.json`) is generated from a find_reuse checkout; rebuild it when their reviewers have judged more pairs. A rebuild keeps the smoke pairs that are still eligible, so smoke results stay comparable:
 
 ```bash
-python airflow/dags/reuse_classification_benchmark_test/build_benchmark_pairs.py --find-reuse-dir <path-to-find_reuse>
+python airflow/dags/evals/reuse_classification/build_benchmark_pairs.py --find-reuse-dir <path-to-find_reuse>
 ```
 
-Unit tests: `docker compose exec airflow-scheduler python -m pytest /opt/airflow/dags/reuse_classification_benchmark_test`.
+Unit tests: `docker compose exec airflow-scheduler python -m pytest /opt/airflow/dags/evals/reuse_classification`.
 
 ### Stack integration test
 
