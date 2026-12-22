@@ -377,6 +377,8 @@ For detailed API usage, see [docs/API_USAGE.md](docs/API_USAGE.md).
 
 9. **`paper_author_ids_backfill`** - Backfills `papers.author_ids` / `author_orcids` from OpenAlex (50 papers per request) for every stored paper that lacks them, so the dataset metrics can tell a dataset's own lab from independent reuse by author id rather than name. Manual trigger (`max_papers`, default 20000). New papers get ids without it: each paper-mapping DAG runs a `fill_author_ids` task for its archive once citing papers are stored (param `fill_author_ids`, default on)
 
+10. **`primary_paper_benchmark`** - The AI primary-paper search scored against the manual review of 163 DANDI datasets: a confusion matrix, precision, recall and F1 per model (`models` param). Manual trigger; see `airflow/dags/evals/README.md`
+
 ### Running DAGs
 
 1. Access Airflow UI at http://localhost:8080
@@ -469,6 +471,8 @@ python airflow/dags/evals/reuse_classification/build_benchmark_pairs.py --find-r
 
 Unit tests: `docker compose exec airflow-scheduler python -m pytest /opt/airflow/dags/evals/reuse_classification`.
 
+Benchmarks live in `airflow/dags/evals/`, one folder each; `airflow/dags/evals/README.md` lists them and the tables they share.
+
 ### Stack integration test
 
 `stack_integration_test` (in `airflow/dags/stack_integration_test/`) proves the pipeline is wired together, end to end, on a small fixed set: **two datasets per archive** (DANDI, OpenNeuro, CRCNS, SPARC), listed in `known_pairs.json`. It triggers the real DAGs on just those datasets (their `dataset_ids` param) and waits for each:
@@ -538,7 +542,7 @@ docker compose cp airflow-scheduler:/tmp/reuse_classification_flow.png docs/diag
 ### Running the unit tests
 
 ```bash
-docker compose exec airflow-scheduler python -m pytest /opt/airflow/dags/tests -q
+docker compose exec airflow-scheduler python -m pytest /opt/airflow/dags/tests /opt/airflow/dags/evals -q
 ```
 
 ---

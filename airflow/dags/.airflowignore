@@ -22,7 +22,13 @@ tests/
 tests/**
 
 # evals/ holds one folder per benchmark. In each, only the *_dag.py file is a
-# DAG; answer-key builders and tests are not.
+# DAG; shared modules, answer keys, scoring, runners, builders and tests are not.
+evals/*.py
 evals/**/build_*.py
 evals/**/test_*.py
+evals/primary_paper/__init__.py
+evals/primary_paper/__main__.py
+evals/primary_paper/answer_key.py
+evals/primary_paper/scoring.py
+evals/primary_paper/runner.py
 stack_integration_test/test_*.py

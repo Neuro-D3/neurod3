@@ -199,24 +199,37 @@ and "no primary paper" stays as the reviewer left it. It goes back to waiting
 only when the search finds a paper nobody has called. The reviewer's name, date
 and note are kept either way.
 
-### Scored against find_reuse's review (2026-12-14)
+### Benchmark against the manual review
 
-`python -m utils.primary_paper_eval` runs the search on the 163 reviewed
-datasets (nothing excluded, nothing written) and compares the choice with the
-reviewer's calls:
+The primary-paper benchmark (`airflow/dags/evals/primary_paper/`, DAG
+`primary_paper_benchmark`, or `python -m evals.primary_paper`) runs the search
+on the 163 reviewed datasets with the reviewers' calls hidden and nothing
+excluded, and scores each dataset's pick. It takes a list of models and gives
+each a confusion matrix, precision, recall and F1; all models choose among
+the same search results. Runs are stored in `eval_runs` / `eval_results`;
+the review tables are only read. See `airflow/dags/evals/README.md`.
 
-| Outcome | Datasets |
-|---|---|
-| Chose a paper the reviewer confirmed | 72 |
-| Chose a different paper where the reviewer confirmed one | 5 |
-| Chose a paper the reviewer rejected | 4 |
-| Chose a paper the reviewer never saw (needs review) | 36 |
-| Chose none where the reviewer confirmed one | 8 |
-| Chose none where the reviewer confirmed none | 38 |
+A pick no reviewer has judged is "needs review": it counts neither as right
+nor as wrong until a person judges it (a judgment is stored in
+`eval_judgments`, or the call is made in the review tab), and precision is
+reported with the range it can end in.
 
+The run of 2026-12-14 (model `openai/gpt-5.6-luna`, before the fixes of
+PRs 121 and 123), scored this way:
+
+| | Right paper | Wrong paper | Needs review | Missed | Correctly none |
+|---|---|---|---|---|---|
+| Reviewers confirmed a paper (86) | 72 | 1 | 5 | 8 | |
+| Reviewers confirmed none (77) | | 3 | 36 | | 38 |
+
+- Precision 94.7% on the 76 judged picks (72 right, 4 wrong); between 61.5%
+  and 96.6% once the 41 unjudged picks are judged. Recall 83.7% (72 of 86),
+  F1 88.9%.
 - On the 86 datasets with a confirmed paper, our choice matched it on 72
   (84%). find_reuse's from-memory picks were confirmed on 38 of 159 (24%).
-- Of the 5 "different paper" cases, 3 picked another version of the confirmed
+- Of the 14 datasets where the confirmed paper was not picked, the search
+  never found it for 8 and found it without picking it for 6.
+- Of the 5 unjudged picks on a dataset with a confirmed paper, 3 picked another version of the confirmed
   paper (the published version of a confirmed preprint, or a repository copy),
   1 picked a conference abstract of the same work, and 1 (000978) picked a
   different paper.

@@ -710,6 +710,30 @@ def llm_memory_candidate(
     return [], record
 
 
+def search_candidates(session: requests.Session, ctx: Dict[str, Any], *, telemetry: Telemetry) -> List[List[Dict[str, Any]]]:
+    """
+    The two searches that do not involve the model: papers naming the dataset
+    ID, and the author + title search. One list of candidates per search.
+    Raises LookupFailed / ApiQuotaExhausted when a search got no answer.
+    """
+    return [
+        find_id_mentions(session, ctx["source"], ctx["dataset_id"], telemetry=telemetry),
+        find_author_title_matches(session, ctx.get("title") or "", ctx.get("authors") or [], ctx.get("created"),
+                                  telemetry=telemetry),
+    ]
+
+
+def _lookup_work(session: requests.Session, doi: str, *, telemetry: Telemetry,
+                 cache: Optional[Dict[str, Optional[Dict[str, Any]]]]) -> Optional[Dict[str, Any]]:
+    """fetch_work, answered from ``cache`` when the DOI was already looked up. A failed lookup is not cached."""
+    if cache is None:
+        return fetch_work(session, doi, telemetry=telemetry)
+    key = doi.lower()
+    if key not in cache:
+        cache[key] = fetch_work(session, doi, telemetry=telemetry)
+    return cache[key]
+
+
 def propose_for_dataset(
     session: requests.Session,
     ctx: Dict[str, Any],
@@ -719,6 +743,8 @@ def propose_for_dataset(
     reasoning_effort: Optional[str] = DEFAULT_REASONING_EFFORT,
     exclude_dois: Iterable[str] = (),
     use_memory: bool = True,
+    search_groups: Optional[Sequence[Sequence[Dict[str, Any]]]] = None,
+    work_cache: Optional[Dict[str, Optional[Dict[str, Any]]]] = None,
 ) -> Dict[str, Any]:
     """
     Search, look up, and choose. No database access.
@@ -726,6 +752,12 @@ def propose_for_dataset(
     ``ctx``: source, dataset_id, title, description, contributors (names),
     authors (lead names first), created (year). ``exclude_dois``: papers a
     reviewer already rejected for this dataset; they are never proposed again.
+
+    ``search_groups`` and ``work_cache`` are for a caller that asks several
+    models about the same dataset (evals/primary_paper): the result of
+    ``search_candidates`` fetched once, and a dict that remembers each
+    candidate's OpenAlex record, so every model chooses among the same papers.
+    Neither is changed by the search results; the weekly search passes neither.
 
     Returns {status, candidates, choice_doi, confidence, reasoning, cost_usd,
     usage, memory, warnings, error, error_kind, fatal}. status is
@@ -745,11 +777,8 @@ def propose_for_dataset(
     excluded = {d.lower() for d in exclude_dois}
     memory: Dict[str, Any] = {}
     try:
-        groups = [
-            find_id_mentions(session, ctx["source"], ctx["dataset_id"], telemetry=telemetry),
-            find_author_title_matches(session, ctx.get("title") or "", ctx.get("authors") or [], ctx.get("created"),
-                                      telemetry=telemetry),
-        ]
+        groups = ([list(g) for g in search_groups] if search_groups is not None
+                  else search_candidates(session, ctx, telemetry=telemetry))
         if use_memory:
             mem_cands, memory = llm_memory_candidate(session, ctx, telemetry=telemetry, model=model,
                                                      reasoning_effort=reasoning_effort)
@@ -770,7 +799,7 @@ def propose_for_dataset(
         # Look every candidate up; drop DOIs OpenAlex does not know and notices.
         enriched = []
         for cand in candidates[:MAX_CANDIDATES]:
-            work = fetch_work(session, cand["doi"], telemetry=telemetry)
+            work = _lookup_work(session, cand["doi"], telemetry=telemetry, cache=work_cache)
             if not work:
                 continue
             if is_notice(work.get("title"), work.get("type")):
