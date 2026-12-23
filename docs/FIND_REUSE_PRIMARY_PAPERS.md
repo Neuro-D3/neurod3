@@ -214,34 +214,37 @@ nor as wrong until a person judges it (a judgment is stored in
 `eval_judgments`, or the call is made in the review tab), and precision is
 reported with the range it can end in.
 
-The run of 2026-12-14 (model `openai/gpt-5.6-luna`, before the fixes of
-PRs 121 and 123), scored this way:
+The run of 2026-12-23 (model `openai/gpt-5.6-luna`, 163 datasets, $0.41,
+8 minutes at 8 at a time):
 
 | | Right paper | Wrong paper | Needs review | Missed | Correctly none |
 |---|---|---|---|---|---|
 | Reviewers confirmed a paper (86) | 72 | 1 | 5 | 8 | |
-| Reviewers confirmed none (77) | | 3 | 36 | | 38 |
+| Reviewers confirmed none (77) | | 3 | 33 | | 41 |
 
-- Precision 94.7% on the 76 judged picks (72 right, 4 wrong); between 61.5%
-  and 96.6% once the 41 unjudged picks are judged. Recall 83.7% (72 of 86),
-  F1 88.9%.
-- On the 86 datasets with a confirmed paper, our choice matched it on 72
-  (84%). find_reuse's from-memory picks were confirmed on 38 of 159 (24%).
+- Precision 94.7% on the 76 judged picks (72 right, 4 wrong); between 63.2%
+  and 96.5% once the 38 unjudged picks are judged. Recall 83.7% (72 of 86),
+  F1 88.9%. No search failed.
+- find_reuse's from-memory picks, for comparison, were confirmed on 38 of
+  159 (24%).
+- The 4 wrong picks (000050, 000362, 000950, 001440) are papers the reviewers
+  rejected. The weekly search cannot propose them: it leaves out every
+  rejected paper. The benchmark hides the rejections on purpose.
 - Of the 14 datasets where the confirmed paper was not picked, the search
   never found it for 8 and found it without picking it for 6.
-- Of the 5 unjudged picks on a dataset with a confirmed paper, 3 picked another version of the confirmed
-  paper (the published version of a confirmed preprint, or a repository copy),
-  1 picked a conference abstract of the same work, and 1 (000978) picked a
+- The 5 unjudged picks on a dataset with a confirmed paper are mostly another
+  version of that paper: the reviewers confirmed a preprint and the search
+  picked the published article (001211, 001435), a conference abstract of
+  the same work (001776) or a repository copy (001635). 000978 is a
   different paper.
-- The confirmed paper was among our candidates for 78 of the 86.
-- Linkage of the 72 matches (a paper can have several): named the dataset ID
-  50, author + title search 49, model's memory 39.
-- Confidence does not separate right from wrong: almost every choice is 9-10,
-  including the 4 known-wrong ones. Every proposal needs a person.
-- The model's answers can differ between runs on hard cases (000713 chose none
-  in one run and Siegle 2021, the paper for 000021, in another).
-- Cost $0.41 for the 163 datasets (about $0.0025 each); 21 minutes at 8 at a
-  time.
+- Linkage of the 72 right picks (a paper can have several): named the dataset
+  ID 50, author + title search 50, model's memory 40. Of the 38 unjudged
+  picks, 16 were named from the model's memory.
+- Confidence does not separate right from wrong: 93 of the 114 picks are
+  rated 10, including 3 of the 4 wrong ones. Every proposal needs a person.
+- The model's answers differ between runs: against the run of 2026-12-14 the
+  pick changed on 9 of the 163 datasets, and every headline score stayed the
+  same. A gap of a point or two between two models means nothing.
 
 ## Reviewing the proposals (Paper Mapping → "Primary paper review")
 
