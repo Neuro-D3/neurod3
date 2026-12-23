@@ -41,7 +41,7 @@ x-airflow-common:
     # OpenAlex API key (free). Without one, requests draw on a small daily budget
     # shared by every caller on this IP and stop at midnight UTC once spent.
     OPENALEX_API_KEY: ${OPENALEX_API_KEY:-}
-    # reuse_classification_benchmark_test runs all 161 answer-key pairs on
+    # reuse_classification_benchmark_test runs all 648 answer-key pairs on
     # staging (the smoke set of 20 is the default everywhere else).
     REUSE_BENCHMARK_PAIR_SET: ${REUSE_BENCHMARK_PAIR_SET:-full}
     # Where stack_integration_test reaches the staging API and site (Cloud Run;

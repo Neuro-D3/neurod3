@@ -229,5 +229,6 @@ jobs:
       # Tests are triggered by hand after a deploy, from the Airflow UI:
       #   stack_integration_test             wiring: ingestion, mapping, classification,
       #                                      API and site on two datasets per archive
-      #   reuse_classification_benchmark_test accuracy: all 161 find_reuse reviewed pairs
+      #   reuse_classification_benchmark_test accuracy: all 648 find_reuse reviewed pairs
+      #                                      (airflow/dags/evals/reuse_classification)
       # Failing this job on a failed stack test is on docs/PRODUCTION_TODO.md (item 16).

@@ -1,4 +1,4 @@
-import { clampPage, rowKeyOpens, tabStops, tabWrapTarget } from './reviewPage';
+import { clampPage, rowKeyOpens, signInReturnTo, tabStops, tabWrapTarget } from './reviewPage';
 
 describe('clampPage', () => {
   it('keeps a page that still exists', () => {
@@ -96,5 +96,21 @@ describe('tabWrapTarget', () => {
   it('stays on the dialog when nothing inside can take focus', () => {
     dialog.innerHTML = '<p>Loading</p>';
     expect(tabWrapTarget(dialog, outside, false, shown)).toBe(dialog);
+  });
+});
+
+describe('signInReturnTo', () => {
+  it('comes back to the page the reviewer is on when it is the gated tab', () => {
+    expect(signInReturnTo('review', { pathname: '/paper-mapping', search: '?tab=review&archive=DANDI&dataset=000021' }))
+      .toBe('/paper-mapping?tab=review&archive=DANDI&dataset=000021');
+    expect(signInReturnTo('benchmarks', { pathname: '/paper-mapping', search: '?tab=benchmarks&benchmark=primary_paper&run=2' }))
+      .toBe('/paper-mapping?tab=benchmarks&benchmark=primary_paper&run=2');
+  });
+
+  it('goes to the tab itself from anywhere else', () => {
+    expect(signInReturnTo('benchmarks', { pathname: '/paper-mapping', search: '' })).toBe('/paper-mapping?tab=benchmarks');
+    expect(signInReturnTo('benchmarks', { pathname: '/paper-mapping', search: '?tab=review&dataset=000021' })).toBe('/paper-mapping?tab=benchmarks');
+    // "tab=review" inside another value is not the review tab.
+    expect(signInReturnTo('review', { pathname: '/paper-mapping', search: '?search=tab%3Dreview' })).toBe('/paper-mapping?tab=review');
   });
 });

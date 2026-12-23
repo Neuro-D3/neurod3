@@ -587,3 +587,48 @@ def test_a_memory_answer_of_not_found_is_a_real_answer(monkeypatch):
     r = P.propose_for_dataset(None, CTX, telemetry=Telemetry())
     assert r["status"] == "no_candidates" and r["cost_usd"] == pytest.approx(0.001)
     assert r["memory"]["outcome"] == "not_found"
+
+
+# ----------------- Shared search results and lookups (evals/primary_paper) ----------------- #
+
+def test_propose_uses_search_results_it_is_given(monkeypatch):
+    monkeypatch.setattr(P, "fetch_work", lambda s, doi, telemetry: {"title": "A paper", "year": 2021})
+    monkeypatch.setattr(P, "find_id_mentions", lambda *a, **k: pytest.fail("searched again"))
+    monkeypatch.setattr(P, "find_author_title_matches", lambda *a, **k: pytest.fail("searched again"))
+    monkeypatch.setattr(P, "llm_memory_candidate", lambda *a, **k: ([], {"outcome": "not_found"}))
+    monkeypatch.setattr(P, "call_llm_json", _llm({"choice": 1, "confidence": 9, "reasoning": "r"}))
+    groups = [[P._candidate("10.1/a", P.FOUND_BY_ID_MENTION, {"query": "q"})], []]
+    result = P.propose_for_dataset(requests.Session(), CTX, telemetry=Telemetry(), search_groups=groups)
+    assert result["status"] == "proposed" and result["choice_doi"] == "10.1/a"
+    # What was given is not changed, so the next model starts from the same list.
+    assert groups == [[{"doi": "10.1/a", "found_by": [P.FOUND_BY_ID_MENTION],
+                        "evidence": {P.FOUND_BY_ID_MENTION: {"query": "q"}}}], []]
+
+
+def test_search_candidates_is_the_two_model_free_searches(monkeypatch):
+    monkeypatch.setattr(P, "find_id_mentions", lambda s, src, ds, telemetry: [f"{src}:{ds}"])
+    monkeypatch.setattr(P, "find_author_title_matches", lambda s, title, authors, year, telemetry: [title, year])
+    ctx = {"source": "DANDI", "dataset_id": "000020", "title": "T", "authors": ["A B"], "created": 2020}
+    assert P.search_candidates(requests.Session(), ctx, telemetry=Telemetry()) == [["DANDI:000020"], ["T", 2020]]
+
+
+def test_work_cache_looks_each_paper_up_once_and_never_remembers_a_failure(monkeypatch):
+    looked_up = []
+
+    def fetch(session, doi, telemetry):
+        looked_up.append(doi)
+        if doi == "10.1/down":
+            raise P.LookupFailed("no answer")
+        return {"title": "A real paper", "year": 2021} if doi == "10.1/A" else None
+
+    monkeypatch.setattr(P, "fetch_work", fetch)
+    cache = {}
+    for _ in range(2):
+        assert P._lookup_work(None, "10.1/A", telemetry=Telemetry(), cache=cache)["title"] == "A real paper"
+        assert P._lookup_work(None, "10.1/unknown", telemetry=Telemetry(), cache=cache) is None
+        with pytest.raises(P.LookupFailed):
+            P._lookup_work(None, "10.1/down", telemetry=Telemetry(), cache=cache)
+    assert looked_up == ["10.1/A", "10.1/unknown", "10.1/down", "10.1/down"]
+    assert set(cache) == {"10.1/a", "10.1/unknown"}
+    assert P._lookup_work(None, "10.1/A", telemetry=Telemetry(), cache=None)["year"] == 2021    # no cache: asks again
+    assert looked_up[-1] == "10.1/A"

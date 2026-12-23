@@ -377,6 +377,8 @@ For detailed API usage, see [docs/API_USAGE.md](docs/API_USAGE.md).
 
 9. **`paper_author_ids_backfill`** - Backfills `papers.author_ids` / `author_orcids` from OpenAlex (50 papers per request) for every stored paper that lacks them, so the dataset metrics can tell a dataset's own lab from independent reuse by author id rather than name. Manual trigger (`max_papers`, default 20000). New papers get ids without it: each paper-mapping DAG runs a `fill_author_ids` task for its archive once citing papers are stored (param `fill_author_ids`, default on)
 
+10. **`primary_paper_benchmark`** - The AI primary-paper search scored against the manual review of 163 DANDI datasets: a confusion matrix, precision, recall and F1 per model (`models` param). Manual trigger; see `airflow/dags/evals/README.md`
+
 ### Running DAGs
 
 1. Access Airflow UI at http://localhost:8080
@@ -441,7 +443,7 @@ mkdir -p airflow/output && mv airflow/dags/output/* airflow/output/ && rmdir air
 
 ### Benchmark (sanity test)
 
-`reuse_classification_benchmark_test` (in `airflow/dags/reuse_classification_benchmark_test/`) checks that the classifier still finds reuse. It runs the production fetcher, prompt and model over a fixed answer key of **648 (paper, dandiset) pairs that find_reuse's reviewers judged by hand** (built from find_reuse 049ed38), and compares the labels with their calls:
+`reuse_classification_benchmark_test` (in `airflow/dags/evals/reuse_classification/`; every benchmark has its own folder under `airflow/dags/evals/`) checks that the classifier still finds reuse. It runs the production fetcher, prompt and model over a fixed answer key of **648 (paper, dandiset) pairs that find_reuse's reviewers judged by hand** (built from find_reuse 049ed38), and compares the labels with their calls:
 
 - **451 confirmed reuse.** The share labelled REUSE is `reuse_recall`.
 - **197 rejected.** find_reuse's classifier called each of these REUSE and a reviewer disagreed, so they are hard cases. The share labelled REUSE is `false_reuse_rate`.
@@ -464,10 +466,12 @@ docker compose exec airflow-scheduler airflow dags trigger reuse_classification_
 The answer key (`benchmark_pairs.json`) is generated from a find_reuse checkout; rebuild it when their reviewers have judged more pairs. A rebuild keeps the smoke pairs that are still eligible, so smoke results stay comparable:
 
 ```bash
-python airflow/dags/reuse_classification_benchmark_test/build_benchmark_pairs.py --find-reuse-dir <path-to-find_reuse>
+python airflow/dags/evals/reuse_classification/build_benchmark_pairs.py --find-reuse-dir <path-to-find_reuse>
 ```
 
-Unit tests: `docker compose exec airflow-scheduler python -m pytest /opt/airflow/dags/reuse_classification_benchmark_test`.
+Unit tests: `docker compose exec airflow-scheduler python -m pytest /opt/airflow/dags/evals/reuse_classification`.
+
+Benchmarks live in `airflow/dags/evals/`, one folder each; `airflow/dags/evals/README.md` lists them and the tables they share.
 
 ### Stack integration test
 
@@ -538,7 +542,7 @@ docker compose cp airflow-scheduler:/tmp/reuse_classification_flow.png docs/diag
 ### Running the unit tests
 
 ```bash
-docker compose exec airflow-scheduler python -m pytest /opt/airflow/dags/tests -q
+docker compose exec airflow-scheduler python -m pytest /opt/airflow/dags/tests /opt/airflow/dags/evals -q
 ```
 
 ---
