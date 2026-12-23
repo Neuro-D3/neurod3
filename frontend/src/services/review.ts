@@ -74,7 +74,8 @@ export function githubSignInUrl(returnTo: string): string {
   return `${API_BASE_URL}/api/auth/github/login?return_to=${encodeURIComponent(returnTo)}`;
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+/** A call to the API as the signed-in reviewer. Throws ReviewApiError with the API's own message. */
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const token = getToken();
   const headers: Record<string, string> = { Accept: 'application/json' };
   if (init?.body) headers['Content-Type'] = 'application/json';

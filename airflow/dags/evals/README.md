@@ -11,6 +11,12 @@ site reads.
 
 Both are started by hand; each run costs money.
 
+Runs are shown on the site under Paper Mapping → **Benchmarks**
+(`/paper-mapping?tab=benchmarks`), behind the same GitHub sign-in as the review
+tab: each benchmark's runs, and for the primary-paper search a run's confusion
+matrix, scores and every dataset's result. The tab only reads
+(`api/benchmarks.py`); it cannot start a run.
+
 ## Primary-paper search
 
 Runs the real search (`utils/primary_paper_search.py`) on the datasets of the

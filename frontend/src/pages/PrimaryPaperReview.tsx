@@ -1,23 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Spinner } from '../components/Loading';
-import { Button, ButtonLink, Chip, Eyebrow, INPUT_CLASS, Note, Tag, TagTone, cx } from '../components/ui';
+import { PAGE_CLASS, ReviewerGate } from '../components/ReviewerGate';
+import { Button, Chip, Eyebrow, INPUT_CLASS, Note, Tag, TagTone, cx } from '../components/ui';
 import { doiUrl } from '../utils/doi';
 import { plural } from '../utils/reuseMetrics';
 import { reviewerName } from '../utils/reviewers';
-import { clampPage, rowKeyOpens, tabWrapTarget } from '../utils/reviewPage';
+import { clampPage, FOUND_BY_LABEL, rowKeyOpens, tabWrapTarget } from '../utils/reviewPage';
 import {
   addReviewPaper,
-  AuthConfig,
-  consumeAuthFragment,
-  devLogin,
-  fetchAuthConfig,
-  fetchMe,
   fetchReview,
   fetchReviews,
-  getToken,
-  githubSignInUrl,
   markNoPrimaryPaper,
-  ReviewApiError,
   ReviewCall,
   ReviewCandidate,
   ReviewDetail,
@@ -25,7 +18,6 @@ import {
   ReviewListItem,
   ReviewStatus,
   setReviewCall,
-  setToken,
 } from '../services/review';
 
 /**
@@ -96,7 +88,6 @@ const SORTS: Array<{ key: SortKey; label: string }> = [
   { key: 'dataset', label: 'Dataset ID' },
 ];
 const PAGE_SIZE = 50;
-const RETURN_TO = '/paper-mapping?tab=review';
 
 const STATUS_LABEL: Record<ReviewStatus, string> = {
   proposed: 'AI pick',
@@ -139,16 +130,6 @@ const FILTERS: Array<{ key: string; label: string; statuses: ReviewStatus[]; cal
   { key: 'error', label: 'Search failed', statuses: ['error'] },
   { key: 'all', label: 'All', statuses: [] },
 ];
-
-/** How a candidate was found: the "linkage". */
-const FOUND_BY_LABEL: Record<string, string> = {
-  names_dataset_id: 'Names the dataset ID',
-  author_title_search: 'Author + title search',
-  llm_memory: "Model's memory",
-  find_reuse_review: 'find_reuse review',
-  exclusion_list: 'Exclusion list',
-  reviewer_added: 'Added by a reviewer',
-};
 
 const FOUND_BY_HINT: Record<string, string> = {
   names_dataset_id: 'Europe PMC full text mentions the dataset ID or its DANDI URL',
@@ -219,109 +200,14 @@ function evidenceText(kind: string, ev: any): string | null {
 
 /* ───────────────────────── Sign-in gate ───────────────────────── */
 
-type AuthState =
-  | { kind: 'checking' }
-  | { kind: 'signed_out'; config: AuthConfig | null; message?: string }
-  | { kind: 'signed_in'; login: string };
-
-function useReviewer() {
-  const [state, setState] = useState<AuthState>({ kind: 'checking' });
-
-  const check = useCallback(async (message?: string) => {
-    let config: AuthConfig | null = null;
-    try {
-      config = await fetchAuthConfig();
-    } catch {
-      config = null;
-    }
-    if (!getToken()) {
-      setState({ kind: 'signed_out', config, message });
-      return;
-    }
-    try {
-      const me = await fetchMe();
-      setState({ kind: 'signed_in', login: me.login });
-    } catch (e) {
-      const err = e as ReviewApiError;
-      if (err.status === 401) setToken(null);
-      setState({ kind: 'signed_out', config, message: err.status === 401 ? 'Your sign-in expired. Sign in again.' : err.message });
-    }
-  }, []);
-
-  useEffect(() => {
-    const result = consumeAuthFragment();
-    let message: string | undefined;
-    if (result.error === 'not_allowed') message = `GitHub user ${result.login || ''} is not on the reviewer list. Ask Nate to add you.`;
-    else if (result.error) message = `GitHub sign-in did not finish (${result.error}). Try again.`;
-    check(message);
-  }, [check]);
-
-  const signOut = useCallback(() => {
-    setToken(null);
-    check();
-  }, [check]);
-
-  const signInDev = useCallback(async () => {
-    const r = await devLogin();
-    setToken(r.auth_token);
-    check();
-  }, [check]);
-
-  return { state, signOut, signInDev, check };
-}
-
-function SignInCard({ config, message, onDevLogin }: { config: AuthConfig | null; message?: string; onDevLogin: () => void }) {
-  return (
-    <section className="mx-auto max-w-xl rounded-md border border-line bg-surface p-6 shadow-card">
-      <h2 className="m-0 border-b-[3px] border-line-rule pb-2 text-[17px] font-bold text-ink">Reviewers only</h2>
-      <p className="mt-3 text-sm leading-relaxed text-ink-2">
-        This tab is where reviewers confirm the primary papers proposed by the weekly search. Sign in with a GitHub account
-        on the reviewer list to see it.
-      </p>
-      {message ? <div className="mt-3 rounded-md border border-warn bg-warn-tint px-3 py-2 text-sm text-warn-ink">{message}</div> : null}
-      <div className="mt-4 flex flex-wrap gap-2">
-        {config?.github ? (
-          <ButtonLink href={githubSignInUrl(window.location.search.includes('tab=review') ? window.location.pathname + window.location.search : RETURN_TO)}>Sign in with GitHub</ButtonLink>
-        ) : null}
-        {config?.dev_login ? (
-          <Button variant="secondary" onClick={onDevLogin}>
-            Sign in (local development)
-          </Button>
-        ) : null}
-      </div>
-      {config && !config.github && !config.dev_login ? (
-        <Note className="mt-3">Sign-in is not configured on this server.</Note>
-      ) : null}
-      {!config ? <Note className="mt-3">Could not reach the API.</Note> : null}
-    </section>
-  );
-}
-
 /* ───────────────────────── Page ───────────────────────── */
 
-/** The page's content width, as on the Paper Mapping and dataset pages. */
-const PAGE_CLASS = 'mx-auto max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8';
-
 export default function PrimaryPaperReview() {
-  const { state, signOut, signInDev } = useReviewer();
-
-  if (state.kind === 'checking') {
-    return (
-      <div className={PAGE_CLASS}>
-        <div className="flex items-center gap-2 py-10 text-sm text-muted">
-          <Spinner /> Checking sign-in…
-        </div>
-      </div>
-    );
-  }
-  if (state.kind === 'signed_out') {
-    return (
-      <div className={PAGE_CLASS}>
-        <SignInCard config={state.config} message={state.message} onDevLogin={() => signInDev().catch(() => undefined)} />
-      </div>
-    );
-  }
-  return <ReviewWorkspace login={state.login} onSignOut={signOut} />;
+  return (
+    <ReviewerGate tab="review" about="This tab is where reviewers confirm the primary papers proposed by the weekly search.">
+      {({ login, signOut }) => <ReviewWorkspace login={login} onSignOut={signOut} />}
+    </ReviewerGate>
+  );
 }
 
 function ReviewWorkspace({ login, onSignOut }: { login: string; onSignOut: () => void }) {

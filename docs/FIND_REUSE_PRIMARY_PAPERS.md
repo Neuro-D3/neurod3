@@ -207,7 +207,9 @@ on the 163 reviewed datasets with the reviewers' calls hidden and nothing
 excluded, and scores each dataset's pick. It takes a list of models and gives
 each a confusion matrix, precision, recall and F1; all models choose among
 the same search results. Runs are stored in `eval_runs` / `eval_results`;
-the review tables are only read. See `airflow/dags/evals/README.md`.
+the review tables are only read. See `airflow/dags/evals/README.md`. Runs
+are shown on the site under Paper Mapping → "Benchmarks", behind the
+reviewer sign-in.
 
 A pick no reviewer has judged is "needs review": it counts neither as right
 nor as wrong until a person judges it (a judgment is stored in

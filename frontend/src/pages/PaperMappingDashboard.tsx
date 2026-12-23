@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { Skeleton, Spinner } from '../components/Loading';
 import { AiFoundMark, Button, Eyebrow, HoverCard, HoverRows, INPUT_CLASS, PaperOriginTag, Tab, Tabs, cx } from '../components/ui';
 import { paperProvenance } from '../utils/paperProvenance';
+import Benchmarks from './Benchmarks';
 import PrimaryPaperReview from './PrimaryPaperReview';
 import { formatDay, plural } from '../utils/reuseMetrics';
 import {
@@ -72,9 +73,10 @@ function truncate(text?: string | null, max = 160): string {
 const PAGE_SIZE = 20;
 
 export default function PaperMappingDashboard() {
-  // ?tab=review opens the reviewer-only primary-paper review tab.
+  // ?tab=review and ?tab=benchmarks open the two reviewer-only tabs.
   const [searchParams] = useSearchParams();
-  const tab = searchParams.get('tab') === 'review' ? 'review' : 'mapping';
+  const tabParam = searchParams.get('tab');
+  const tab = tabParam === 'review' || tabParam === 'benchmarks' ? tabParam : 'mapping';
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
   const [search, setSearch] = useState('');
   const [classificationBucketFilter, setClassificationBucketFilter] = useState<string | null>(null);
@@ -262,7 +264,7 @@ export default function PaperMappingDashboard() {
         </div>
       </section>
 
-      {/* Sub-tabs: the mapping itself, and the reviewer-only primary-paper review. */}
+      {/* Sub-tabs: the mapping itself, and the two reviewer-only tabs. */}
       <div className="border-b border-line bg-surface">
         <div className="mx-auto max-w-[1440px] px-4 sm:px-6 lg:px-8">
           <Tabs label="Paper mapping views">
@@ -272,6 +274,9 @@ export default function PaperMappingDashboard() {
             <Tab to="/paper-mapping?tab=review" active={tab === 'review'}>
               Primary paper review
             </Tab>
+            <Tab to="/paper-mapping?tab=benchmarks" active={tab === 'benchmarks'}>
+              Benchmarks
+            </Tab>
           </Tabs>
         </div>
       </div>
@@ -279,6 +284,8 @@ export default function PaperMappingDashboard() {
       {tab === 'review' ? (
         // The review page draws its own filter band and content width.
         <PrimaryPaperReview />
+      ) : tab === 'benchmarks' ? (
+        <Benchmarks />
       ) : (
       <>
       {/* Filter band */}
