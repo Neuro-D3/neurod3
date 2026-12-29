@@ -3,7 +3,7 @@ Tests for the reuse classification benchmark: the answer key's shape and the
 pure selection / scoring helpers. No database, no network, no LLM.
 
 Run inside the Airflow container:
-    python -m pytest /opt/airflow/dags/reuse_classification_benchmark_test
+    python -m pytest /opt/airflow/dags/evals/reuse_classification
 """
 
 import os
@@ -11,7 +11,8 @@ import sys
 
 import pytest
 
-DAGS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# This folder is dags/evals/reuse_classification, so dags/ is two levels up.
+DAGS_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 if DAGS_DIR not in sys.path:
     sys.path.insert(0, DAGS_DIR)
 HERE = os.path.dirname(os.path.abspath(__file__))

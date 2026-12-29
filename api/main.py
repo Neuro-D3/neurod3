@@ -105,13 +105,16 @@ def get_db_connection():
         conn.close()
 
 
-# Reviewer-only routes: GitHub sign-in and the primary-paper review tab.
+# Reviewer-only routes: GitHub sign-in, the primary-paper review tab and the benchmarks tab.
 import auth as _auth  # noqa: E402
+import benchmarks as _benchmarks  # noqa: E402
 import primary_paper_review as _primary_paper_review  # noqa: E402
 
 _primary_paper_review.connect = get_db_connection
+_benchmarks.connect = get_db_connection
 app.include_router(_auth.router)
 app.include_router(_primary_paper_review.router)
+app.include_router(_benchmarks.router)
 
 
 def _validate_paper_mapping_source(source: Optional[str]) -> Optional[str]:

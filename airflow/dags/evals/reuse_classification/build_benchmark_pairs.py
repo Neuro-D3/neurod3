@@ -16,7 +16,7 @@ hash, so smoke runs stay comparable as the review data grows.
 
 Usage (from the repo root, with a find_reuse checkout at hand):
 
-    python airflow/dags/reuse_classification_benchmark_test/build_benchmark_pairs.py \
+    python airflow/dags/evals/reuse_classification/build_benchmark_pairs.py \
         --find-reuse-dir ../find_reuse
 """
 
@@ -35,7 +35,7 @@ HERE = Path(__file__).resolve().parent
 # NEMAR records): D3 never classifies such a pair, so it cannot be in the key.
 import sys  # noqa: E402
 
-sys.path.insert(0, str(HERE.parent))
+sys.path.insert(0, str(HERE.parents[1]))  # airflow/dags
 from utils.find_reuse_core import is_paper  # noqa: E402
 OUT_PATH = HERE / "benchmark_pairs.json"
 

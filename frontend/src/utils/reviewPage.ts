@@ -61,3 +61,23 @@ export function tabWrapTarget(
   if (shift) return active === first || active === container ? last : null;
   return active === last ? first : null;
 }
+
+/** How a candidate paper was found: the "linkage". Shared by the review tab and the benchmarks tab. */
+export const FOUND_BY_LABEL: Record<string, string> = {
+  names_dataset_id: 'Names the dataset ID',
+  author_title_search: 'Author + title search',
+  llm_memory: "Model's memory",
+  find_reuse_review: 'find_reuse review',
+  exclusion_list: 'Exclusion list',
+  reviewer_added: 'Added by a reviewer',
+};
+
+/**
+ * Where GitHub sends a reviewer back after sign-in on a reviewer-only tab:
+ * the page they are on when it is that tab (so an open dataset or run
+ * survives the sign-in), else the tab itself.
+ */
+export function signInReturnTo(tab: string, location: { pathname: string; search: string }): string {
+  const onThisTab = new URLSearchParams(location.search).get('tab') === tab;
+  return onThisTab ? location.pathname + location.search : `/paper-mapping?tab=${tab}`;
+}
