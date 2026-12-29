@@ -89,6 +89,15 @@ def test_metrics_leave_failed_searches_out_and_survive_empty_runs():
     assert (none_judged["precision_min"], none_judged["precision_max"]) == (0.0, 1.0)
 
 
+def test_f1_is_zero_when_every_judged_pick_is_wrong():
+    all_wrong = S.metrics(_pairs({(CONF, S.WRONG): 1}))
+    assert (all_wrong["precision"], all_wrong["recall"], all_wrong["f1"]) == (0.0, 0.0, 0.0)
+    assert "F1        0.0%" in S.format_report(all_wrong)
+    # No pick judged, or no confirmed dataset: there is no F1 to give.
+    assert S.metrics(_pairs({(CONF, S.MISSED): 1}))["f1"] is None
+    assert S.metrics(_pairs({(NONE, S.WRONG): 1}))["f1"] is None
+
+
 def test_report_text_names_every_score():
     text = S.format_report(S.metrics(_pairs({(CONF, S.RIGHT): 3, (NONE, S.NEEDS_REVIEW): 1, (NONE, S.CORRECT_NONE): 2})),
                            title="model x")
@@ -226,6 +235,44 @@ def test_a_search_with_no_answer_is_an_error_for_every_model(fake_search, monkey
         assert [x["item_id"] for x in failed] == ["DANDI:000002"] and "did not answer" in failed[0]["error"]
         assert r["metrics"]["errors"] == 1 and r["status"] == store.STATUS_FINISHED
     assert all(ds != "000002" for _m, ds, _k in seen["proposals"])
+
+
+def _quota_spent():
+    return runner.ApiQuotaExhausted("https://api.openalex.org/works", 3600, 429)
+
+
+def test_a_spent_lookup_quota_stops_the_run_for_every_model(fake_search, monkeypatch):
+    seen, answers = fake_search
+    answers[("v/a", "000001")] = _result("10.1/right")
+    searched = []
+
+    def search(session, ctx, telemetry):
+        searched.append(ctx["dataset_id"])
+        if len(searched) >= 2:
+            raise _quota_spent()
+        return [[], []]
+
+    monkeypatch.setattr(runner, "search_candidates", search)
+    report = runner.run(["v/a", "v/b"], contexts=[_ctx(d) for d in CALLS], calls=CALLS, write=False, workers=1,
+                        log=lambda s: None)
+    assert len(searched) == 2                                   # the third dataset is not searched at all
+    assert {ds for _m, ds, _k in seen["proposals"]} == {searched[0]}
+    for r in report["runs"]:
+        assert r["status"] == store.STATUS_FAILED and "quota" in r["error"].lower()
+        assert r["metrics"]["errors"] == 2
+        kinds = sorted(x["detail"]["error_kind"] for x in r["results"] if x["outcome"] == S.ERROR)
+        assert kinds == ["model_stopped", "quota_exhausted"]
+
+
+def test_a_quota_spent_inside_one_models_lookups_stops_the_others_too(fake_search):
+    seen, answers = fake_search
+    for ds in CALLS:
+        answers[("v/a", ds)] = _result(status="error", error="OpenAlex: come back tomorrow",
+                                       error_kind="quota_exhausted", fatal=True)
+    report = runner.run(["v/a", "v/b"], contexts=[_ctx(d) for d in CALLS], calls=CALLS, write=False, workers=1,
+                        log=lambda s: None)
+    assert len(seen["searches"]) == 1 and len(seen["proposals"]) == 1     # v/b is not asked, nothing else searched
+    assert all(r["status"] == store.STATUS_FAILED and "quota" in r["error"].lower() for r in report["runs"])
 
 
 def test_an_exception_in_one_dataset_does_not_lose_the_run(fake_search):
@@ -403,6 +450,39 @@ def test_calls_made_in_the_review_tab_count_and_nothing_is_written_there(db, fak
     assert db.fetchone() == (3, 2)                                   # the review tab's table is only read
     db.execute(f"SELECT count(*) FROM {R.REVIEWS_TABLE}")
     assert db.fetchone()[0] == 0
+
+
+def test_a_call_cleared_in_the_review_tab_is_nobodys_call(db, fake_search):
+    from utils import primary_paper_reviews as R
+    from utils.primary_paper_search import FOUND_BY_AUTHOR_TITLE, FOUND_BY_FIND_REUSE_REVIEW
+    R.ensure_review_tables(db)
+    rejected_50, rejected_28 = "10.1038/s41593-019-0550-9", "10.1152/jn.00105.2020"     # not_primary in the review file
+    db.execute(
+        f"""
+        INSERT INTO {R.CANDIDATES_TABLE} (source, dataset_id, doi, found_by, review_call) VALUES
+            ('DANDI', '000050', %s, %s, NULL),
+            ('DANDI', '000028', %s, %s, NULL)
+        """,
+        # 000050: imported from the review, then cleared by a reviewer.
+        # 000028: only ever found by the search, in a database the review was not imported into.
+        (rejected_50.upper(), [FOUND_BY_AUTHOR_TITLE, FOUND_BY_FIND_REUSE_REVIEW], rejected_28, [FOUND_BY_AUTHOR_TITLE]),
+    )
+    calls, about = answer_key.load(db, dataset_ids=IDS)
+    assert rejected_50 not in calls["000050"] and calls["000028"][rejected_28] == N
+    assert about["added_or_changed_by"] == {answer_key.ORIGIN_REVIEW_TAB: 1}
+    file_only, _about = answer_key.load(db, dataset_ids=IDS, use_review_tab=False)
+    assert file_only["000050"][rejected_50] == N
+
+    _seen, answers = fake_search
+    answers[("v/a", "000050")] = _result(rejected_50)
+    answers[("v/a", "000028")] = _result(rejected_28)
+    m = runner.run(["v/a"], dataset_ids=IDS, run_group="cleared", log=lambda s: None)["runs"][0]["metrics"]
+    assert (m["fp"], m["needs_review"]) == (1, 1)               # the cleared pick waits for a call; the other is wrong
+
+    # Called again in the tab, and every stored run follows.
+    db.execute(f"UPDATE {R.CANDIDATES_TABLE} SET review_call = 'primary' WHERE dataset_id = '000050'")
+    (again,) = runner.rescore(log=lambda s: None)
+    assert (again["metrics"]["tp"], again["metrics"]["fp"], again["metrics"]["needs_review"]) == (1, 1, 0)
 
 
 def test_no_write_stores_nothing(db, fake_search):

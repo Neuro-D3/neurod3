@@ -37,7 +37,7 @@ import requests
 
 from utils.classify_fulltext_reuse import uses_openrouter
 from utils.database import get_db_connection
-from utils.find_reuse_core import Telemetry
+from utils.find_reuse_core import ApiQuotaExhausted, Telemetry
 from utils.primary_paper_search import (
     DEFAULT_MODEL,
     DEFAULT_REASONING_EFFORT,
@@ -55,6 +55,7 @@ from evals.primary_paper import BENCHMARK, answer_key, scoring
 logger = logging.getLogger(__name__)
 
 STATUS_ERROR = "error"
+ERROR_KIND_QUOTA = "quota_exhausted"    # as utils.primary_paper_search names a spent lookup quota
 FLUSH_EVERY = 10
 CANDIDATE_KEYS = ("doi", "title", "year", "found_by", "llm_verdict", "is_llm_choice")
 
@@ -162,19 +163,37 @@ def search_dataset(ctx: Mapping[str, Any], models: Sequence[str], reasoning_effo
     One dataset, every model: {model: result}. The model-free searches run
     once; each model then answers the from-memory question and picks among the
     candidates. ``dead`` holds models that hit an error the next dataset would
-    hit too (no credit, a rejected key); they are not asked again.
+    hit too (no credit, a rejected key); they are not asked again. A spent
+    lookup quota (OpenAlex's daily budget) stops every model, and the datasets
+    still waiting are answered without a request.
     """
     out: Dict[str, Dict[str, Any]] = {}
+
+    def stopped(model: str) -> Dict[str, Any]:
+        return _error_result(f"Not asked: {dead[model]}", "model_stopped")
+
+    def stop_every_model(reason: str) -> None:
+        # A spent lookup quota is the run's, not one model's: no dataset after
+        # this one can be searched, for any model.
+        for model in models:
+            dead.setdefault(model, reason)
+
+    if all(model in dead for model in models):  # nobody left to ask: do not spend the searches
+        return {model: stopped(model) for model in models}
     with requests.Session() as session:
         try:
             groups = search_candidates(session, dict(ctx), telemetry=telemetry)
+        except ApiQuotaExhausted as exc:
+            reason = f"Lookup quota spent: {exc}"
+            stop_every_model(reason)
+            return {model: _error_result(reason, ERROR_KIND_QUOTA) for model in models}
         except Exception as exc:  # no answer from a search: nothing for any model to choose among
             failed = _error_result(f"{type(exc).__name__}: {exc}", "lookup_failed")
             return {model: dict(failed) for model in models}
         works: Dict[str, Optional[Dict[str, Any]]] = {}
         for model in models:
             if model in dead:
-                out[model] = _error_result(f"Not asked: {dead[model]}", "model_stopped")
+                out[model] = stopped(model)
                 continue
             try:
                 result = propose_for_dataset(session, dict(ctx), telemetry=telemetry, model=model,
@@ -184,7 +203,11 @@ def search_dataset(ctx: Mapping[str, Any], models: Sequence[str], reasoning_effo
                 logger.exception("%s %s: %s failed", ctx["source"], ctx["dataset_id"], model)
                 result = _error_result(f"{type(exc).__name__}: {exc}")
             if result.get("fatal"):
-                dead[model] = str(result.get("error") or "fatal error")
+                reason = str(result.get("error") or "fatal error")
+                if result.get("error_kind") == ERROR_KIND_QUOTA:
+                    stop_every_model(f"Lookup quota spent: {reason}")
+                else:
+                    dead[model] = reason
             out[model] = result
     return out
 

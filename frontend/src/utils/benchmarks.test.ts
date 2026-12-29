@@ -12,8 +12,10 @@ import {
   outcomeCounts,
   pct,
   pctRange,
+  resultState,
   reviewerSummary,
   rowTotal,
+  STATE_LABEL,
 } from './benchmarks';
 
 // The run of 2026-12-23.
@@ -125,6 +127,25 @@ describe('filterResults', () => {
   it('counts datasets per result', () => {
     expect(outcomeCounts(RESULTS)).toEqual({ right: 1, needs_review: 2, missed: 1 });
     expect(outcomeCounts([])).toEqual({});
+  });
+
+  it('keeps a result that is not scored yet apart from a failed search', () => {
+    const stored = (over: Partial<PrimaryPaperResult>): PrimaryPaperResult => (
+      { item_id: 'DANDI:000001', answer: null, outcome: null, cost_usd: 0, error: null, ...over });
+    const picked = stored({ item_id: 'DANDI:000001', dataset_id: '000001', status: 'proposed', answer: '10.1/a' });
+    const none = stored({ item_id: 'DANDI:000002', dataset_id: '000002', status: 'no_candidates' });
+    const failed = stored({ item_id: 'DANDI:000003', dataset_id: '000003', status: 'error', error: 'timeout' });
+    expect(resultState(picked)).toBe('unscored');
+    expect(resultState(none)).toBe('unscored');
+    expect(resultState(failed)).toBe('error');
+    expect(resultState({ outcome: 'right', status: 'proposed' })).toBe('right');
+    expect(STATE_LABEL[resultState(picked)]).toBe('Not scored yet');
+    expect(STATE_LABEL.error).toBe('Search failed');
+
+    const running = [picked, none, failed];
+    expect(outcomeCounts(running)).toEqual({ unscored: 2, error: 1 });
+    expect(ids(filterResults(running, { ...NO_FILTER, outcome: 'unscored' }))).toEqual(['000001', '000002']);
+    expect(ids(filterResults(running, { ...NO_FILTER, outcome: 'error' }))).toEqual(['000003']);
   });
 });
 

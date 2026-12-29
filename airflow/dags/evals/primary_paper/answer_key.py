@@ -11,6 +11,8 @@ later one overriding the earlier for the same dataset and paper:
                   (primary_paper_candidates.review_call), so a paper judged
                   there is not judged again here. The tab also holds the file's
                   own calls and the resolver's exclusion list (known wrong).
+                  A file call a reviewer cleared in the tab is dropped: the
+                  paper is nobody's call until someone judges it again.
     judgment      calls made on a benchmark pick (eval_judgments)
 
 A judgment never reaches the review tab or a dataset page: it only scores the
@@ -24,6 +26,7 @@ from collections import Counter
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from utils.find_reuse_review_calls import REVIEW_CALLS
+from utils.primary_paper_search import FOUND_BY_FIND_REUSE_REVIEW
 
 from evals import store
 from evals.primary_paper import BENCHMARK
@@ -62,7 +65,14 @@ def review_file_calls() -> Dict[str, Dict[str, str]]:
     return {ds: {doi.lower(): call for doi, (call, _note) in papers.items()} for ds, papers in REVIEW_CALLS.items()}
 
 
-def _review_tab_calls(cursor, dataset_ids: Sequence[str]) -> List[Tuple[str, str, str]]:
+def _review_tab_calls(cursor, dataset_ids: Sequence[str]) -> List[Tuple[str, str, Optional[str]]]:
+    """
+    (dataset_id, doi, call) for the review tab's papers. ``call`` is None for a
+    call a reviewer cleared on a paper that came from find_reuse's review: the
+    paper still carries the import's mark, and its call is gone. A paper the
+    search found and nobody called has no such mark and is not returned, so a
+    database the review was never imported into keeps the file's calls.
+    """
     cursor.execute("SELECT to_regclass('public.primary_paper_candidates') IS NOT NULL")
     if not cursor.fetchone()[0]:
         return []
@@ -70,9 +80,10 @@ def _review_tab_calls(cursor, dataset_ids: Sequence[str]) -> List[Tuple[str, str
         """
         SELECT dataset_id, lower(doi), review_call
           FROM primary_paper_candidates
-         WHERE source = %s AND dataset_id = ANY(%s) AND review_call = ANY(%s)
+         WHERE source = %s AND dataset_id = ANY(%s)
+           AND (review_call = ANY(%s) OR (review_call IS NULL AND %s = ANY(found_by)))
         """,
-        (SOURCE, list(dataset_ids), list(CALLS)),
+        (SOURCE, list(dataset_ids), list(CALLS), FOUND_BY_FIND_REUSE_REVIEW),
     )
     return [(str(ds), doi, call) for ds, doi, call in cursor.fetchall()]
 
@@ -93,7 +104,10 @@ def load(cursor=None, *, dataset_ids: Optional[Sequence[str]] = None, use_review
             for ds, doi, call in _review_tab_calls(cursor, ids):
                 if calls[ds].get(doi) != call:  # the file's own calls are in the tab too, unchanged
                     origins[ORIGIN_REVIEW_TAB] += 1
-                calls[ds][doi] = call
+                if call is None:  # cleared in the tab: nobody's call any more, so a pick of it needs review
+                    calls[ds].pop(doi, None)
+                else:
+                    calls[ds][doi] = call
         cursor.execute("SELECT to_regclass(%s) IS NOT NULL", (f"public.{store.JUDGMENTS_TABLE}",))
         judged = store.judgments(cursor, BENCHMARK, [item_id(ds) for ds in ids]) if cursor.fetchone()[0] else []
         for j in judged:

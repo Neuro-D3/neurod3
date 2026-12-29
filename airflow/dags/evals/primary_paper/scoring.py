@@ -116,8 +116,12 @@ def metrics(scored: Iterable[Tuple[str, str]]) -> Dict[str, Any]:
     confirmed_datasets = sum(v for k, v in confirmed.items() if k != ERROR)
     precision = _ratio(tp, tp + fp)
     recall = _ratio(tp, confirmed_datasets)
-    f1 = (round(2 * precision * recall / (precision + recall), 4)
-          if precision is not None and recall is not None and precision + recall > 0 else None)
+    if precision is None or recall is None:
+        f1 = None
+    elif precision + recall == 0:  # every judged pick wrong: a real score of zero, not a missing one
+        f1 = 0.0
+    else:
+        f1 = round(2 * precision * recall / (precision + recall), 4)
     return {
         "matrix": matrix,
         "datasets": sum(sum(r.values()) for r in matrix.values()),

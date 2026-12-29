@@ -26,14 +26,17 @@ import {
   NO_FILTER,
   OUTCOME_HINT,
   OUTCOME_LABEL,
-  OUTCOME_TONE,
   outcomeCounts,
   pct,
   pctRange,
   ResultFilter,
+  resultState,
   reviewerSummary,
   ROW_LABEL,
   rowTotal,
+  STATE_HINT,
+  STATE_LABEL,
+  STATE_TONE,
 } from '../utils/benchmarks';
 import { doiUrl } from '../utils/doi';
 import { FOUND_BY_LABEL } from '../utils/reviewPage';
@@ -470,6 +473,7 @@ function PrimaryPaperRunDetail({ runId }: { runId: number }) {
                   {OUTCOME_LABEL[outcome]} ({counts[outcome] ?? 0})
                 </option>
               ))}
+              {counts.unscored ? <option value="unscored">{STATE_LABEL.unscored} ({counts.unscored})</option> : null}
             </select>
           </label>
           {filter.row ? (
@@ -530,7 +534,7 @@ function DoiLink({ doi }: { doi: string }) {
 
 function ResultRow({ result, open, onToggle }: { result: PrimaryPaperResult; open: boolean; onToggle: () => void }) {
   const reviewers = reviewerSummary(result.reviewer_calls);
-  const outcome = result.outcome ?? 'error';
+  const outcome = resultState(result);
   return (
     <>
       <tr
@@ -550,8 +554,8 @@ function ResultRow({ result, open, onToggle }: { result: PrimaryPaperResult; ope
           <span className="line-clamp-2 font-bold leading-snug text-ink">{result.title || 'Untitled dataset'}</span>
         </td>
         <td className={TD}>
-          <Tag tone={OUTCOME_TONE[outcome]} title={OUTCOME_HINT[outcome]} className="whitespace-nowrap">
-            {OUTCOME_LABEL[outcome]}
+          <Tag tone={STATE_TONE[outcome]} title={STATE_HINT[outcome]} className="whitespace-nowrap">
+            {STATE_LABEL[outcome]}
           </Tag>
           {result.lost_at ? (
             <span className="mt-1 block text-[11.5px] text-muted">

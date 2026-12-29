@@ -33,6 +33,29 @@ export const OUTCOME_TONE: Record<Outcome, TagTone> = {
   error: 'neutral',
 };
 
+/**
+ * What a dataset's result row shows: its outcome, or "unscored" while it has
+ * none. A run stores each dataset as it goes and scores them all at the end,
+ * so the results of a run still going (or one that stopped early) have no
+ * outcome yet. That is not a failed search.
+ */
+export type ResultState = Outcome | 'unscored';
+
+export const STATE_LABEL: Record<ResultState, string> = { ...OUTCOME_LABEL, unscored: 'Not scored yet' };
+
+export const STATE_HINT: Record<ResultState, string> = {
+  ...OUTCOME_HINT,
+  unscored: 'The search finished for this dataset; the run scores its datasets when it ends',
+};
+
+export const STATE_TONE: Record<ResultState, TagTone> = { ...OUTCOME_TONE, unscored: 'neutral' };
+
+/** A result's outcome; without one, "error" only when the search itself failed. */
+export function resultState(result: Pick<PrimaryPaperResult, 'outcome' | 'status'>): ResultState {
+  if (result.outcome) return result.outcome;
+  return result.status === 'error' ? 'error' : 'unscored';
+}
+
 export const ROW_LABEL: Record<MatrixRow, string> = {
   confirmed: 'Reviewers confirmed a paper',
   none_confirmed: 'Reviewers confirmed none',
@@ -105,8 +128,8 @@ export function defaultRunId(runs: Array<{ id: number; status?: string }>): numb
 }
 
 export interface ResultFilter {
-  /** 'all', or one outcome. */
-  outcome: Outcome | 'all';
+  /** 'all', or one result state. */
+  outcome: ResultState | 'all';
   /** Null for either row. */
   row: MatrixRow | null;
   search: string;
@@ -118,7 +141,7 @@ export const NO_FILTER: ResultFilter = { outcome: 'all', row: null, search: '' }
 export function filterResults(results: PrimaryPaperResult[], filter: ResultFilter): PrimaryPaperResult[] {
   const needle = filter.search.trim().toLowerCase();
   return results.filter((r) => {
-    if (filter.outcome !== 'all' && r.outcome !== filter.outcome) return false;
+    if (filter.outcome !== 'all' && resultState(r) !== filter.outcome) return false;
     if (filter.row && r.row !== filter.row) return false;
     if (!needle) return true;
     return [r.dataset_id, r.item_id, r.title, r.answer, r.pick?.title]
@@ -126,10 +149,11 @@ export function filterResults(results: PrimaryPaperResult[], filter: ResultFilte
   });
 }
 
-export function outcomeCounts(results: PrimaryPaperResult[]): Partial<Record<Outcome, number>> {
-  const counts: Partial<Record<Outcome, number>> = {};
+export function outcomeCounts(results: PrimaryPaperResult[]): Partial<Record<ResultState, number>> {
+  const counts: Partial<Record<ResultState, number>> = {};
   for (const r of results) {
-    if (r.outcome) counts[r.outcome] = (counts[r.outcome] ?? 0) + 1;
+    const state = resultState(r);
+    counts[state] = (counts[state] ?? 0) + 1;
   }
   return counts;
 }
